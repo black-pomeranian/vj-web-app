@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><title>RUNNING</title></head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+import { AudioEngine } from './js/audio.js';
+import { Mixer } from './js/mixer.js';
+import { SHADERS, THREE_SCENES } from './js/sources.js';
+const log = [];
+try {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320; canvas.height = 180;
+  document.body.appendChild(canvas);
+  const audio = new AudioEngine();
+  const mixer = new Mixer(canvas, 320, 180, audio);
+  const state = {
+    xfade: 0.5, speed: 1, react: 1, master: 1, zoom: 1,
+    amtRgb: 0.3, amtKaleido: 0.5, amtPixel: 0.4, strobeSpeed: 0.5,
+    fx: { invert: true, mirror: true, bw: true, feedback: true, kaleido: true, rgb: true, pixel: true, strobe: true },
+    blackout: false, freeze: false,
+    deckSource: { A: null, B: null },
+  };
+  for (let i = 0; i < SHADERS.length; i++) {
+    state.deckSource.A = { type: 'shader', index: i };
+    state.deckSource.B = { type: 'shader', index: (i + 1) % SHADERS.length };
+    mixer.render(state, 1.0 + i, 0.016);
+    log.push('shader ' + i + ' (' + SHADERS[i].name + ') ok');
+  }
+  for (let i = 0; i < THREE_SCENES.length; i++) {
+    state.deckSource.A = { type: 'three', index: i };
+    mixer.render(state, 10 + i, 0.016);
+    log.push('three ' + i + ' (' + THREE_SCENES[i].name + ') ok');
+  }
+  const gl = mixer.renderer.getContext();
+  log.push('glError=' + gl.getError());
+  // read back a pixel to confirm something rendered
+  state.fx.invert = state.fx.strobe = state.fx.bw = false;
+  state.deckSource.A = { type: 'shader', index: 0 };
+  mixer.render(state, 3.3, 0.016);
+  const px = new Uint8Array(4);
+  gl.readPixels(160, 90, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  log.push('centerPixel=' + [...px].join(','));
+  // text overlay: white text on empty decks -> center pixel should be bright
+  const tc = mixer.textCanvas.getContext('2d');
+  tc.fillStyle = '#ffffff';
+  tc.fillRect(0, 0, mixer.textCanvas.width, mixer.textCanvas.height);
+  mixer.textTex.needsUpdate = true;
+  state.deckSource.A = null;
+  state.deckSource.B = null;
+  state.fx.feedback = state.fx.kaleido = state.fx.rgb = state.fx.pixel = state.fx.mirror = false;
+  state.textOn = true;
+  mixer.render(state, 4.0, 0.016);
+  gl.readPixels(160, 90, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  log.push('textPixel=' + [...px].join(','));
+  if (px[0] < 200) throw new Error('text overlay not visible');
+  // LUT grade: solid green LUT over a bright source -> pixel should be green
+  const lc = mixer.lutCanvas.getContext('2d');
+  lc.fillStyle = '#00ff00';
+  lc.fillRect(0, 0, mixer.lutCanvas.width, mixer.lutCanvas.height);
+  mixer.lutTex.needsUpdate = true;
+  state.textOn = false;
+  state.lutOn = true;
+  state.lutMix = 1;
+  state.deckSource.A = { type: 'shader', index: 0 };
+  mixer.render(state, 5.0, 0.016);
+  gl.readPixels(160, 90, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  log.push('lutPixel=' + [...px].join(','));
+  if (px[1] < 150 || px[0] > 80) throw new Error('LUT grade not applied');
+  document.title = 'PASS';
+} catch (e) {
+  log.push('FAIL: ' + (e && e.message) + '\n' + (e && e.stack));
+  document.title = 'FAIL';
+}
+document.getElementById('out').textContent = log.join('\n');
+</script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>VJ System — Output</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;cursor:none}
+  video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+  #hint{
+    position:fixed;inset:auto 0 24px 0;text-align:center;color:#888;
+    font:14px/1.6 system-ui,sans-serif;pointer-events:none;
+    transition:opacity 1s;cursor:default;
+  }
+</style>
+</head>
+<body>
+<video id="v" autoplay muted playsinline></video>
+<div id="hint">クリック / Fキー で全画面切替</div>
+<script>
+const v = document.getElementById('v');
+const hint = document.getElementById('hint');
+let attached = false;
+
+function attach() {
+  try {
+    if (window.opener && !window.opener.closed && window.opener.__vjGetStream) {
+      const s = window.opener.__vjGetStream();
+      if (s) {
+        v.srcObject = s;
+        v.play().catch(() => {});
+        attached = true;
+        return true;
+      }
+    }
+  } catch (e) { /* opener not ready */ }
+  return false;
+}
+
+if (!attach()) {
+  const iv = setInterval(() => { if (attach()) clearInterval(iv); }, 300);
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+}
+document.addEventListener('click', toggleFullscreen);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+});
+setTimeout(() => { hint.style.opacity = '0'; }, 5000);
+document.addEventListener('mousemove', () => {
+  document.body.style.cursor = 'default';
+  clearTimeout(window.__ct);
+  window.__ct = setTimeout(() => { document.body.style.cursor = 'none'; }, 2000);
+});
+</script>
+</body>
+</html>

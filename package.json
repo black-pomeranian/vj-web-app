@@ -1,0 +1,9 @@
+{
+  "name": "vj-system-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser-based VJ app with APC mini mk2 control and audio-reactive visuals",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
