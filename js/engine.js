@@ -270,6 +270,16 @@ export class Engine {
       let tex = this.blackTex;
       if ((type.category === 'fx' || type.category === 'mix') && type.texIns.length) {
         tex = this.texInput(node, type.texIns[0].id) || this.blackTex;
+      } else if (type.variadicTex) {
+        // pass the lowest-indexed connected input through
+        let best = Infinity, key = null;
+        const pre = type.variadicTex.id;
+        for (const k in node.inputs) {
+          if (!k.startsWith(pre) || !node.inputs[k]) continue;
+          const i = Number(k.slice(pre.length));
+          if (Number.isInteger(i) && i < best) { best = i; key = k; }
+        }
+        if (key) tex = this.texInput(node, key) || this.blackTex;
       }
       this._texVisiting.delete(node.id);
       this._texCache.set(node.id, tex);

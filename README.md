@@ -60,6 +60,7 @@ XFORM(ズーム/回転/移動)・KALEIDO・MIRROR・TILE・RGB SHIFT・PIXELATE�
 | モジュール | 説明 |
 |---|---|
 | MIX | A/B合成(MIX/ADD/MULT/SCREEN/DIFF/OVER)。OVERはBの明るさを不透明度としてAの上に重ねる(黒=透明)。FADEにLFOでオートミックス |
+| SWITCH | 映像ルーター。入力は接続するたびに増える(理論上無限)。INDEXで出力する入力を選択、CV(MIDIノート/ノブ/LFO/SEQ)を挿すとライブ切替(CVは0〜1を接続数に均等割当)。VJのソース切替に最適 |
 | DISPLACE | Bの模様でAのUVを歪ませる |
 | MASK | Bの輝度でAを切り抜く |
 

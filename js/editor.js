@@ -154,6 +154,33 @@ export class Editor {
     for (const id of [...this.selected]) this.deleteNode(id);
   }
 
+  // dynamic input ports for a variadic node (e.g. SWITCH): one per connected
+  // input plus a trailing spare, so the node grows as you keep patching.
+  _variadicPorts(node, type) {
+    const pre = type.variadicTex.id, label = type.variadicTex.label || 'IN';
+    let max = -1;
+    for (const key in node.inputs) {
+      if (!key.startsWith(pre) || !node.inputs[key]) continue;
+      const n = Number(key.slice(pre.length));
+      if (Number.isInteger(n)) max = Math.max(max, n);
+    }
+    const count = Math.max(2, max + 2); // at least 2 ports, always one free after the last used
+    const ports = [];
+    for (let i = 0; i < count; i++) ports.push({ id: pre + i, label: `${label} ${i}` });
+    return ports;
+  }
+
+  // tear down and re-create a node's DOM in place (used when its port set changes)
+  rebuildNode(id) {
+    const node = this.graph.nodes.get(id);
+    if (!node) return;
+    node._el?.remove();
+    node._thumbCtx = null;
+    this._buildNodeDom(node);
+    this._applySelectionClasses();
+    this.drawCables();
+  }
+
   // remove every placed instance of a node type (used before deleting the type)
   removeNodesOfType(typeId) {
     const ids = [...this.graph.nodes.values()].filter((n) => n.type === typeId).map((n) => n.id);
@@ -214,8 +241,9 @@ export class Editor {
     if (this._wouldCycle(srcId, dstId)) return false;
     const dst = this.graph.nodes.get(dstId);
     dst.inputs[dstPort] = { n: srcId, p: srcPort };
-    this._syncCvLinkClasses(dst);
-    this.drawCables();
+    // a variadic node grows a new spare port when its last one gets patched
+    if (NODE_TYPES[dst.type].variadicTex) this.rebuildNode(dstId);
+    else { this._syncCvLinkClasses(dst); this.drawCables(); }
     this.onChange();
     return true;
   }
@@ -224,8 +252,8 @@ export class Editor {
     const dst = this.graph.nodes.get(dstId);
     if (!dst || !dst.inputs[dstPort]) return;
     delete dst.inputs[dstPort];
-    this._syncCvLinkClasses(dst);
-    this.drawCables();
+    if (NODE_TYPES[dst.type].variadicTex) this.rebuildNode(dstId);
+    else { this._syncCvLinkClasses(dst); this.drawCables(); }
     this.onChange();
   }
 
@@ -266,6 +294,9 @@ export class Editor {
     body.className = 'node-body';
 
     for (const port of type.texIns) body.appendChild(this._portRow(node, port, 'tex', 'in'));
+    if (type.variadicTex) {
+      for (const port of this._variadicPorts(node, type)) body.appendChild(this._portRow(node, port, 'tex', 'in'));
+    }
     for (const port of type.objIns) body.appendChild(this._portRow(node, port, 'obj', 'in'));
     for (const port of type.cvIns) body.appendChild(this._portRow(node, port, 'cv', 'in'));
     for (const p of type.params) body.appendChild(this._paramRow(node, p));

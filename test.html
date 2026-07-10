@@ -131,6 +131,18 @@ try {
     log.push('particles ok');
   }
 
+  // SWITCH router with variadic inputs
+  {
+    const g = makeGraph([
+      { id: 1, type: 'gen', params: { pat: 0 } },
+      { id: 2, type: 'gen', params: { pat: 3 } },
+      { id: 3, type: 'switch', params: { idx: 1 }, inputs: { in0: { n: 1, p: 'out' }, in1: { n: 2, p: 'out' } } },
+      { id: 100, type: 'out', inputs: { in: { n: 3, p: 'out' } } },
+    ]);
+    engine.render(g, ctx(45));
+    log.push('switch router ok');
+  }
+
   // text / color sources
   {
     const g = makeGraph([

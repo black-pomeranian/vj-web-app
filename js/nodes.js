@@ -23,7 +23,7 @@ const FALLBACK = [
   'gen.js', 'particles.js', 'three.js', 'mesh3d.js', 'cam3d.js', 'light3d.js', 'video.js', 'camera.js', 'noise.js', 'color.js', 'text.js',
   'xform.js', 'kaleido.js', 'mirror.js', 'tile.js', 'rgb.js', 'pixel.js', 'blur.js',
   'glitch.js', 'poster.js', 'edge.js', 'invert.js', 'bw.js', 'hsv.js', 'lut.js',
-  'vignette.js', 'strobe.js', 'trails.js', 'mix.js', 'displace.js', 'mask.js',
+  'vignette.js', 'strobe.js', 'trails.js', 'mix.js', 'switch.js', 'displace.js', 'mask.js',
   'lfo.js', 'audio.js', 'beat.js', 'midi.js', 'pads.js', 'seq.js', 'mrec.js',
   'knob.js', 'math.js', 'sh.js', 'out.js',
 ];
