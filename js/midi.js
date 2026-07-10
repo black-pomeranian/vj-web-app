@@ -87,9 +87,9 @@ export class APCMini {
     return (7 - uiRow) * 8 + col;
   }
 
-  setPadColor(slot, color, pulse = false) {
+  setPadColor(slot, color, pulse = false, dim = false) {
     if (!this.output) return;
-    const ch = pulse ? 10 : 6; // pulse 1/2 | solid 100%
+    const ch = pulse ? 10 : dim ? 0 : 6; // pulse 1/2 | dim 10% | solid 100%
     this.output.send([0x90 | ch, APCMini.slotToNote(slot), color]);
   }
 

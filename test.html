@@ -4,72 +4,156 @@
 <body>
 <pre id="out"></pre>
 <script type="module">
+// Headless smoke test: renders every node type through the graph engine.
+// Open http://localhost:8420/test.html — the <title> flips to PASS / FAIL.
 import { AudioEngine } from './js/audio.js';
-import { Mixer } from './js/mixer.js';
-import { SHADERS, THREE_SCENES } from './js/sources.js';
+import { Engine } from './js/engine.js';
+import { NODE_TYPES, loadNodes } from './js/nodes.js';
+import { SHADERS } from './js/sources.js';
+
+await loadNodes();
+
 const log = [];
+const padHeld = new Uint8Array(64);
+padHeld[56] = 1; // bottom-left pad held (PADS node default row)
+const ctx = (t) => ({
+  t, dt: 0.016, audio: window.__audio,
+  beats: t * 2, bpm: 120, bpmActive: true,
+  midi: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+  padHeld, padEdges: [{ slot: 1, down: true }],
+});
+
+function makeGraph(nodes) {
+  const map = new Map();
+  for (const n of nodes) map.set(n.id, { params: {}, inputs: {}, ...n });
+  for (const n of map.values()) {
+    const type = NODE_TYPES[n.type];
+    for (const p of type.params) {
+      if (n.params[p.id] === undefined) n.params[p.id] = Array.isArray(p.def) ? [...p.def] : p.def;
+    }
+  }
+  return { nodes: map, outId: 100, nextId: 200 };
+}
+
 try {
   const canvas = document.createElement('canvas');
   canvas.width = 320; canvas.height = 180;
   document.body.appendChild(canvas);
   const audio = new AudioEngine();
-  const mixer = new Mixer(canvas, 320, 180, audio);
-  const state = {
-    xfade: 0.5, speed: 1, react: 1, master: 1, zoom: 1,
-    amtRgb: 0.3, amtKaleido: 0.5, amtPixel: 0.4, strobeSpeed: 0.5,
-    fx: { invert: true, mirror: true, bw: true, feedback: true, kaleido: true, rgb: true, pixel: true, strobe: true },
-    blackout: false, freeze: false,
-    deckSource: { A: null, B: null },
-  };
+  window.__audio = audio;
+  const engine = new Engine(canvas, 320, 180, audio);
+
+  // every GEN pattern
   for (let i = 0; i < SHADERS.length; i++) {
-    state.deckSource.A = { type: 'shader', index: i };
-    state.deckSource.B = { type: 'shader', index: (i + 1) % SHADERS.length };
-    mixer.render(state, 1.0 + i, 0.016);
-    log.push('shader ' + i + ' (' + SHADERS[i].name + ') ok');
+    const g = makeGraph([
+      { id: 1, type: 'gen', params: { pat: i, speed: 1, react: 1 } },
+      { id: 100, type: 'out', inputs: { in: { n: 1, p: 'out' } } },
+    ]);
+    engine.render(g, ctx(1 + i));
+    log.push(`gen ${i} (${SHADERS[i].name}) ok`);
   }
-  for (let i = 0; i < THREE_SCENES.length; i++) {
-    state.deckSource.A = { type: 'three', index: i };
-    mixer.render(state, 10 + i, 0.016);
-    log.push('three ' + i + ' (' + THREE_SCENES[i].name + ') ok');
+
+  // 3D SCENE renderer fed by the modular MESH / CAMERA / LIGHT building blocks
+  {
+    const g = makeGraph([
+      { id: 1, type: 'mesh3d', params: { shape: 4 } },
+      { id: 2, type: 'cam3d' },
+      { id: 3, type: 'light3d' },
+      { id: 4, type: 'three', inputs: { obj: { n: 1, p: 'out' }, cam: { n: 2, p: 'out' }, light: { n: 3, p: 'out' } } },
+      { id: 100, type: 'out', inputs: { in: { n: 4, p: 'out' } } },
+    ]);
+    for (let f = 0; f < 3; f++) engine.render(g, ctx(10 + f * 0.016));
+    log.push('3D scene (mesh + camera + light → SCENE) ok');
   }
-  const gl = mixer.renderer.getContext();
-  log.push('glError=' + gl.getError());
-  // read back a pixel to confirm something rendered
-  state.fx.invert = state.fx.strobe = state.fx.bw = false;
-  state.deckSource.A = { type: 'shader', index: 0 };
-  mixer.render(state, 3.3, 0.016);
-  const px = new Uint8Array(4);
-  gl.readPixels(160, 90, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  log.push('centerPixel=' + [...px].join(','));
-  // text overlay: white text on empty decks -> center pixel should be bright
-  const tc = mixer.textCanvas.getContext('2d');
-  tc.fillStyle = '#ffffff';
-  tc.fillRect(0, 0, mixer.textCanvas.width, mixer.textCanvas.height);
-  mixer.textTex.needsUpdate = true;
-  state.deckSource.A = null;
-  state.deckSource.B = null;
-  state.fx.feedback = state.fx.kaleido = state.fx.rgb = state.fx.pixel = state.fx.mirror = false;
-  state.textOn = true;
-  mixer.render(state, 4.0, 0.016);
-  gl.readPixels(160, 90, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  log.push('textPixel=' + [...px].join(','));
-  if (px[0] < 200) throw new Error('text overlay not visible');
-  // LUT grade: solid green LUT over a bright source -> pixel should be green
-  const lc = mixer.lutCanvas.getContext('2d');
-  lc.fillStyle = '#00ff00';
-  lc.fillRect(0, 0, mixer.lutCanvas.width, mixer.lutCanvas.height);
-  mixer.lutTex.needsUpdate = true;
-  state.textOn = false;
-  state.lutOn = true;
-  state.lutMix = 1;
-  state.deckSource.A = { type: 'shader', index: 0 };
-  mixer.render(state, 5.0, 0.016);
-  gl.readPixels(160, 90, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  log.push('lutPixel=' + [...px].join(','));
-  if (px[1] < 150 || px[0] > 80) throw new Error('LUT grade not applied');
-  document.title = 'PASS';
+  // SCENE with everything unpatched: placeholder object + default camera/lights
+  {
+    const g = makeGraph([
+      { id: 4, type: 'three' },
+      { id: 100, type: 'out', inputs: { in: { n: 4, p: 'out' } } },
+    ]);
+    engine.render(g, ctx(20));
+    log.push('3D scene (defaults, unpatched) ok');
+  }
+  // chained meshes stacked into one scene
+  {
+    const g = makeGraph([
+      { id: 1, type: 'mesh3d', params: { shape: 0 } },
+      { id: 2, type: 'mesh3d', params: { shape: 1 }, inputs: { in: { n: 1, p: 'out' } } },
+      { id: 4, type: 'three', inputs: { obj: { n: 2, p: 'out' } } },
+      { id: 100, type: 'out', inputs: { in: { n: 4, p: 'out' } } },
+    ]);
+    engine.render(g, ctx(30));
+    log.push('3D scene (chained meshes) ok');
+  }
+
+  // every FX / MIX node in one long chain, all CV-able params driven by MATH(LFO, AUDIO)
+  const fxIds = ['xform', 'kaleido', 'mirror', 'tile', 'rgb', 'pixel', 'blur', 'glitch',
+    'poster', 'edge', 'invert', 'bw', 'hsv', 'lut', 'vignette', 'strobe', 'trails',
+    'mix', 'displace', 'mask'];
+  {
+    const nodes = [
+      { id: 1, type: 'gen', params: { pat: 0 } },
+      { id: 2, type: 'noise' },
+      { id: 3, type: 'lfo' },
+      { id: 4, type: 'audio' },
+      { id: 5, type: 'beat' },
+      { id: 6, type: 'midi' },
+      { id: 7, type: 'knob' },
+      { id: 8, type: 'sh' },
+      { id: 9, type: 'math', inputs: { a: { n: 3, p: 'out' }, b: { n: 4, p: 'bass' } } },
+      { id: 40, type: 'pads' },
+      { id: 41, type: 'seq' },
+      { id: 42, type: 'mrec', params: { rec: true }, inputs: { in: { n: 3, p: 'out' } } },
+    ];
+    let prev = 1, id = 10;
+    for (const typeId of fxIds) {
+      const type = NODE_TYPES[typeId];
+      const inputs = {};
+      if (type.texIns.length === 1) inputs.in = { n: prev, p: 'out' };
+      else { inputs.a = { n: prev, p: 'out' }; inputs.b = { n: 2, p: 'out' }; }
+      for (const p of type.params) if (p.cv) inputs['p_' + p.id] = { n: 9, p: 'out' };
+      nodes.push({ id, type: typeId, inputs });
+      prev = id++;
+    }
+    nodes.push({ id: 100, type: 'out', inputs: { in: { n: prev, p: 'out' } } });
+    const g = makeGraph(nodes);
+    for (let f = 0; f < 5; f++) engine.render(g, ctx(50 + f * 0.016));
+    log.push(`fx chain (${fxIds.length} nodes, CV-modulated) ok x5 frames`);
+  }
+
+  // GPU particle field
+  {
+    const g = makeGraph([
+      { id: 1, type: 'particles', params: { count: 1 } },
+      { id: 100, type: 'out', inputs: { in: { n: 1, p: 'out' } } },
+    ]);
+    for (let f = 0; f < 3; f++) engine.render(g, ctx(40 + f * 0.016));
+    log.push('particles ok');
+  }
+
+  // text / color sources
+  {
+    const g = makeGraph([
+      { id: 1, type: 'text', params: { text: 'TEST\nSpanditur' } },
+      { id: 2, type: 'color' },
+      { id: 3, type: 'mix', inputs: { a: { n: 1, p: 'out' }, b: { n: 2, p: 'out' } }, params: { mode: 1 } },
+      { id: 100, type: 'out', inputs: { in: { n: 3, p: 'out' } } },
+    ]);
+    engine.render(g, ctx(60));
+    log.push('text + color + add-mix ok');
+  }
+
+  const gl = engine.renderer.getContext();
+  const err = gl.getError();
+  log.push('gl error code: ' + err + (err === 0 ? ' (clean)' : ' (!!)'));
+  const lost = gl.isContextLost();
+  log.push('context lost: ' + lost);
+
+  const failed = err !== 0 || lost;
+  log.push(failed ? 'FAIL' : 'ALL PASS');
+  document.title = failed ? 'FAIL' : 'PASS';
 } catch (e) {
-  log.push('FAIL: ' + (e && e.message) + '\n' + (e && e.stack));
+  log.push('EXCEPTION: ' + (e.stack || e.message || e));
   document.title = 'FAIL';
 }
 document.getElementById('out').textContent = log.join('\n');

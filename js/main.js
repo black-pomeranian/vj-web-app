@@ -1,406 +1,340 @@
+// App shell: header controls, sidebar (monitor / module palette / patch mgmt),
+// audio + MIDI + BPM clock, and the render loop driving the graph engine.
 import { AudioEngine } from './audio.js';
 import { APCMini, PAD_COLORS } from './midi.js';
-import { Mixer } from './mixer.js';
-import { SHADERS, THREE_SCENES } from './sources.js';
+import { Engine } from './engine.js';
+import { Editor, serializeGraph, deserializeGraph } from './editor.js';
+import { NODE_TYPES, CATEGORIES, loadNodes, unregisterNode } from './nodes.js';
+import { PRESETS, EMPTY_PATCH } from './patches.js';
+import { initAI } from './ai.js';
+import { initSettings, getResolution, getRecMbps, getRender3DScale, shouldRestore, getHiddenSet } from './settings.js';
 
-// ============================================================ state
-const state = {
-  xfade: 0.5, speed: 1, react: 1, master: 1, zoom: 1,
-  amtRgb: 0.3, amtKaleido: 0.5, amtPixel: 0.4, strobeSpeed: 0.5,
-  amtBlur: 0.5, amtGlitch: 0.5, amtShake: 0.5, amtPosterize: 0.5, amtVignette: 0.6,
-  fx: {
-    invert: false, mirror: false, bw: false, feedback: false, kaleido: false, rgb: false, pixel: false, strobe: false,
-    blur: false, glitch: false, shake: false, posterize: false, vignette: false, edge: false,
-  },
-  blackout: false, freeze: false, autoFade: false,
-  textOn: false, textContent: '', textSize: 0.12, textY: 0.5, textColor: '#ffffff',
-  textFont: '"Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif',
-  lutOn: false, lutMix: 1, lutC0: '#2b0a3d', lutC1: '#e0342b', lutC2: '#f5c53c',
-  blendMode: 0, bpmSync: false, strobePhase: 0,
-  activeDeck: 'A',
-  deck: { A: null, B: null },        // slot index or null
-  deckSource: { A: null, B: null },  // slot object or null
-};
+// discover + register every node in js/nodes/ before touching the graph.
+// (top-level await — this whole module waits until the registry is populated.)
+await loadNodes();
 
-// 64 clip slots (index 0 = top-left of grid / APC pads)
-const slots = new Array(64).fill(null);
-SHADERS.forEach((s, i) => { slots[i] = { type: 'shader', index: i, name: s.name }; });
-// three.js scenes start on the next full row after the shaders
-const THREE_START = Math.ceil(SHADERS.length / 8) * 8;
-THREE_SCENES.forEach((s, i) => { slots[THREE_START + i] = { type: 'three', index: i, name: s.name }; });
+const AUTOSAVE_KEY = 'spanditur.patch.autosave';
 
 // ============================================================ core objects
 const canvas = document.getElementById('mainCanvas');
 const audio = new AudioEngine();
-let [RW, RH] = [1280, 720];
+let [RW, RH] = getResolution(); // from the settings page (default 1280×720)
 canvas.width = RW; canvas.height = RH;
-const mixer = new Mixer(canvas, RW, RH, audio);
+
+const engine = new Engine(canvas, RW, RH, audio);
+engine.quality3d = getRender3DScale(); // 3D render scale from the settings page
 const stream = canvas.captureStream(60);
-window.__vjGetStream = () => stream;
+window.__spanditurStream = () => stream;
 
-// ============================================================ clip grid UI
-const gridEl = document.getElementById('clipGrid');
-const cells = [];
-for (let i = 0; i < 64; i++) {
-  const cell = document.createElement('div');
-  cell.className = 'cell';
-  cell.dataset.slot = i;
-  cell.addEventListener('click', () => triggerSlot(i, state.activeDeck));
-  cell.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    triggerSlot(i, state.activeDeck === 'A' ? 'B' : 'A');
-  });
-  cell.addEventListener('dragover', (e) => { e.preventDefault(); cell.classList.add('dragover'); });
-  cell.addEventListener('dragleave', () => cell.classList.remove('dragover'));
-  cell.addEventListener('drop', (e) => {
-    e.preventDefault();
-    cell.classList.remove('dragover');
-    const file = [...e.dataTransfer.files].find((f) => f.type.startsWith('video/'));
-    if (file) assignVideo(i, file);
-  });
-  gridEl.appendChild(cell);
-  cells.push(cell);
+const midiVals = new Array(9).fill(0);
+const bpmClock = { value: 120, active: false, taps: [], start: performance.now() };
+
+// ============================================================ patch editor + autosave
+let saveTimer = null;
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(serializeGraph(editor.graph, editor.view)));
+    } catch { /* storage full */ }
+  }, 400);
 }
 
-function syncGridUI() {
-  for (let i = 0; i < 64; i++) {
-    const cell = cells[i];
-    const s = slots[i];
-    cell.className = 'cell';
-    if (s) {
-      cell.classList.add(s.live ? 'type-live' : `type-${s.type}`);
-      cell.textContent = s.name;
-      if (s.thumb) cell.classList.add('has-thumb');
-    } else {
-      cell.textContent = '';
-    }
-    cell.style.backgroundImage = s && s.thumb ? `url("${s.thumb}")` : '';
-    if (state.deck.A === i) cell.classList.add('on-a');
-    if (state.deck.B === i) cell.classList.add('on-b');
+// every graph mutation (from the editor) both autosaves and records undo history
+function onGraphChange() {
+  scheduleSave();
+  scheduleCapture();
+}
+
+const editor = new Editor(document.getElementById('patch'), engine, onGraphChange);
+
+function loadPatchData(data, view) {
+  const r = deserializeGraph(data);
+  editor.setGraph(r.graph, view !== undefined ? view : r.view);
+}
+
+// ============================================================ undo / redo
+// Debounced snapshots of the serialized graph (view excluded so pan/zoom never
+// creates history). Rapid edits within the debounce window coalesce into one
+// undo step. Restoring keeps the current pan/zoom to avoid jarring jumps.
+const history = { past: [], future: [], present: null, timer: null };
+const HISTORY_MAX = 60;
+const btnUndo = document.getElementById('btnUndo');
+const btnRedo = document.getElementById('btnRedo');
+
+const snapshot = () => JSON.stringify(serializeGraph(editor.graph));
+
+function refreshHistoryButtons() {
+  btnUndo.disabled = history.past.length === 0;
+  btnRedo.disabled = history.future.length === 0;
+}
+function captureHistory() {
+  clearTimeout(history.timer);
+  const snap = snapshot();
+  if (snap === history.present) return;
+  if (history.present !== null) {
+    history.past.push(history.present);
+    if (history.past.length > HISTORY_MAX) history.past.shift();
   }
+  history.present = snap;
+  history.future.length = 0;
+  refreshHistoryButtons();
 }
-
-// ============================================================ videos / live inputs
-function clearSlot(slotIdx) {
-  const s = slots[slotIdx];
-  if (!s) return;
-  ['A', 'B'].forEach((d) => { if (state.deck[d] === slotIdx) stopDeck(d); });
-  if (s.video) {
-    s.video.pause();
-    if (s.video.srcObject) s.video.srcObject.getTracks().forEach((t) => t.stop());
-  }
-  if (s.url) URL.revokeObjectURL(s.url);
-  if (s.videoTex) s.videoTex.dispose();
-  slots[slotIdx] = null;
-  syncGridUI();
-  syncLeds();
+function scheduleCapture() {
+  clearTimeout(history.timer);
+  history.timer = setTimeout(captureHistory, 350);
 }
-
-function assignVideo(slotIdx, file) {
-  const old = slots[slotIdx];
-  if (old && old.type === 'video') clearSlot(slotIdx);
-  else if (old) return; // don't overwrite generative slots by drop
-  const url = URL.createObjectURL(file);
-  const video = document.createElement('video');
-  video.src = url;
-  video.loop = true;
-  video.muted = true;
-  video.playsInline = true;
-  video.preload = 'auto';
-  const name = file.name.replace(/\.[^.]+$/, '').slice(0, 18);
-  const slot = { type: 'video', name, video, videoTex: mixer.makeVideoTexture(video), url };
-  slots[slotIdx] = slot;
-  // grab a thumbnail once metadata is in
-  video.addEventListener('loadeddata', () => {
-    const onSeeked = () => {
-      video.removeEventListener('seeked', onSeeked);
-      const c = document.createElement('canvas');
-      c.width = 96; c.height = 54;
-      c.getContext('2d').drawImage(video, 0, 0, 96, 54);
-      slot.thumb = c.toDataURL('image/jpeg', 0.6);
-      video.currentTime = 0;
-      syncGridUI();
-    };
-    video.addEventListener('seeked', onSeeked);
-    video.currentTime = Math.min(0.5, (video.duration || 1) * 0.25);
-  }, { once: true });
-  syncGridUI();
-  syncLeds();
+function applyHistory(snap) {
+  clearTimeout(history.timer);
+  history.present = snap;            // keep baseline in sync with what's shown
+  loadPatchData(JSON.parse(snap));  // no view arg → current pan/zoom preserved
+  scheduleSave();
+  refreshHistoryButtons();
 }
+function undo() {
+  if (snapshot() !== history.present) captureHistory(); // fold in a pending edit
+  if (!history.past.length) return;
+  history.future.push(history.present);
+  applyHistory(history.past.pop());
+}
+function redo() {
+  if (!history.future.length) return;
+  history.past.push(history.present);
+  applyHistory(history.future.pop());
+}
+btnUndo.addEventListener('click', undo);
+btnRedo.addEventListener('click', redo);
 
-function addLiveSlot(mediaStream, name) {
-  const idx = slots.findIndex((s) => !s);
-  if (idx < 0) {
-    mediaStream.getTracks().forEach((t) => t.stop());
-    alert('空きスロットがありません');
+(function boot() {
+  // ?preset=N opens a factory patch directly (bypasses the autosave)
+  const forced = new URLSearchParams(location.search).get('preset');
+  if (forced !== null && PRESETS[+forced]) {
+    loadPatchData(PRESETS[+forced].data, { x: 30, y: 20, s: 0.82 });
     return;
   }
-  const video = document.createElement('video');
-  video.srcObject = mediaStream;
-  video.muted = true;
-  video.playsInline = true;
-  video.play().catch(() => {});
-  slots[idx] = { type: 'video', name, video, videoTex: mixer.makeVideoTexture(video), live: true };
-  const track = mediaStream.getVideoTracks()[0];
-  if (track) track.addEventListener('ended', () => clearSlot(idx));
-  syncGridUI();
-  syncLeds();
+  // restore the last patch unless disabled on the settings page
+  if (shouldRestore()) {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (raw) {
+      try { loadPatchData(JSON.parse(raw)); return; } catch { /* fall through */ }
+    }
+  }
+  loadPatchData(PRESETS[0].data, { x: 30, y: 20, s: 0.82 });
+})();
+
+captureHistory(); // seed the initial state so the first edit is undoable
+
+// ============================================================ sidebar: module palette
+const paletteEl = document.getElementById('palette');
+function buildPalette() {
+  const hidden = getHiddenSet();
+  paletteEl.innerHTML = '';
+  for (const cat of CATEGORIES) {
+    const types = cat.types.filter((id) => !hidden.has(id));
+    if (!types.length) continue;
+    const head = document.createElement('div');
+    head.className = `pal-cat cat-${cat.id}`;
+    head.textContent = cat.label;
+    paletteEl.appendChild(head);
+    const wrap = document.createElement('div');
+    wrap.className = 'pal-grid';
+    for (const typeId of types) {
+      const type = NODE_TYPES[typeId];
+      const btn = document.createElement('button');
+      btn.className = `pal-btn cat-${cat.id}`;
+      btn.textContent = type.name;
+      btn.title = (type.desc || '') + '  ·  click: add · drag: place · right-click: hide / delete';
+      btn.draggable = true;
+      btn.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('application/x-spanditur-node', typeId);
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+      btn.addEventListener('click', () => editor.spawn(typeId));
+      btn.addEventListener('contextmenu', (e) => { e.preventDefault(); showPalMenu(e.clientX, e.clientY, typeId); });
+      wrap.appendChild(btn);
+    }
+    paletteEl.appendChild(wrap);
+  }
 }
 
-document.getElementById('btnCamera').addEventListener('click', async () => {
+// ---- palette right-click menu: hide (reversible) / delete (removes the file)
+const palMenu = document.createElement('div');
+palMenu.id = 'palMenu';
+document.body.appendChild(palMenu);
+function hidePalMenu() { palMenu.classList.remove('open'); }
+function showPalMenu(x, y, typeId) {
+  const type = NODE_TYPES[typeId];
+  if (!type) return;
+  palMenu.innerHTML = '';
+  const title = document.createElement('div');
+  title.className = 'pal-menu-title';
+  title.textContent = type.name;
+  const hide = document.createElement('button');
+  hide.textContent = '🙈 Hide';
+  hide.addEventListener('click', () => { hidePalMenu(); settings.hide(typeId); });
+  const del = document.createElement('button');
+  del.className = 'danger';
+  del.textContent = '🗑 Delete (removes file)';
+  del.addEventListener('click', () => { hidePalMenu(); deleteNodeType(typeId); });
+  palMenu.append(title, hide, del);
+  palMenu.style.left = Math.min(x, window.innerWidth - 200) + 'px';
+  palMenu.style.top = y + 'px';
+  palMenu.classList.add('open');
+}
+window.addEventListener('click', hidePalMenu);
+window.addEventListener('blur', hidePalMenu);
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePalMenu(); });
+
+async function deleteNodeType(typeId) {
+  const type = NODE_TYPES[typeId];
+  if (!type) return;
+  const count = [...editor.graph.nodes.values()].filter((n) => n.type === typeId).length;
+  let msg = `Delete "${type.name}" permanently?\nThis removes the file js/nodes/${typeId}.js and cannot be undone (use "Hide" if you only want to hide it).`;
+  if (count) msg += `\n\n${count} instance(s) are placed in this patch and will also be removed.`;
+  if (!confirm(msg)) return;
+  editor.removeNodesOfType(typeId);
+  unregisterNode(typeId);
+  buildPalette();
+  settings.refreshHidden();
+  scheduleSave();
   try {
-    const ms = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
-    addLiveSlot(ms, 'CAMERA');
-  } catch (err) { alert('カメラを開始できませんでした: ' + err.message); }
-});
-document.getElementById('btnScreen').addEventListener('click', async () => {
-  try {
-    const ms = await navigator.mediaDevices.getDisplayMedia({ video: true });
-    addLiveSlot(ms, 'SCREEN');
-  } catch (err) { /* user cancelled */ }
+    const res = await fetch('api/nodes/delete', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filename: typeId + '.js' }),
+    });
+    const j = await res.json();
+    if (!res.ok) alert('Could not delete the file: ' + (j.error || res.status) + '\n(It is gone from this session but will return on reload.)');
+  } catch (err) {
+    alert('Could not delete the file: ' + err.message);
+  }
+}
+
+buildPalette();
+
+// ============================================================ settings page + AI panel
+function applyResolution(w, h) {
+  RW = w; RH = h;
+  canvas.width = w; canvas.height = h;
+  engine.setSize(w, h);
+}
+function applyRender3DScale(scale) { engine.quality3d = scale; } // 3D nodes recreate their RTs at the new size
+const settings = initSettings({ applyResolution, applyRender3DScale, rebuildPalette: buildPalette });
+document.getElementById('btnSettings').addEventListener('click', settings.open);
+
+// AI node generator panel (chat only; provider/key/model live on the settings page)
+initAI({ editor, buildPalette, openSettings: settings.open });
+
+// ============================================================ sidebar: presets / patch mgmt
+const presetRow = document.getElementById('presetRow');
+PRESETS.forEach((p, i) => {
+  const btn = document.createElement('button');
+  btn.className = 'btn preset-btn';
+  btn.textContent = p.name;
+  btn.title = p.desc;
+  btn.addEventListener('click', () => {
+    if (!confirm(`Load "${p.name}"? This replaces the current patch.`)) return;
+    loadPatchData(p.data, { x: 30, y: 20, s: 0.82 });
+  });
+  presetRow.appendChild(btn);
 });
 
-document.getElementById('fileInput').addEventListener('change', (e) => {
-  const files = [...e.target.files];
-  let idx = 0;
-  for (const f of files) {
-    while (idx < 64 && slots[idx]) idx++;
-    if (idx >= 64) break;
-    assignVideo(idx, f);
-    idx++;
-  }
+document.getElementById('btnNew').addEventListener('click', () => {
+  if (!confirm('Create a new patch? This replaces the current patch.')) return;
+  loadPatchData(EMPTY_PATCH, { x: 60, y: 60, s: 1 });
+});
+
+document.getElementById('btnExport').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(serializeGraph(editor.graph, editor.view), null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  a.download = `spanditur_patch_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+
+document.getElementById('importFile').addEventListener('change', (e) => {
+  const file = e.target.files[0];
   e.target.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try { loadPatchData(JSON.parse(reader.result)); }
+    catch { alert('Could not read the patch file'); }
+  };
+  reader.readAsText(file);
 });
-
-function updateVideoPlayback() {
-  const used = new Set([state.deck.A, state.deck.B]);
-  slots.forEach((s, i) => {
-    if (s && s.type === 'video') {
-      if (used.has(i)) s.video.play().catch(() => {});
-      else s.video.pause();
-    }
-  });
-}
-
-// ============================================================ deck / trigger
-const deckCards = { A: document.getElementById('deckCardA'), B: document.getElementById('deckCardB') };
-const nowEls = { A: document.getElementById('nowA'), B: document.getElementById('nowB') };
-
-function syncDeckCards() {
-  for (const d of ['A', 'B']) {
-    const idx = state.deck[d];
-    const s = idx !== null ? slots[idx] : null;
-    nowEls[d].textContent = s ? `▶ ${s.name}` : '—';
-    nowEls[d].classList.toggle('playing', !!s);
-  }
-}
-
-function triggerSlot(slotIdx, deck) {
-  if (!slots[slotIdx]) return;
-  if (state.deck[deck] === slotIdx) {
-    stopDeck(deck);
-    return;
-  }
-  state.deck[deck] = slotIdx;
-  state.deckSource[deck] = slots[slotIdx];
-  updateVideoPlayback();
-  syncGridUI();
-  syncDeckCards();
-  syncLeds();
-}
-
-function stopDeck(deck) {
-  state.deck[deck] = null;
-  state.deckSource[deck] = null;
-  updateVideoPlayback();
-  syncGridUI();
-  syncDeckCards();
-  syncLeds();
-}
-
-function setActiveDeck(d) {
-  state.activeDeck = d;
-  deckCards.A.classList.toggle('active', d === 'A');
-  deckCards.B.classList.toggle('active', d === 'B');
-  syncLeds();
-}
-
-deckCards.A.addEventListener('click', () => setActiveDeck('A'));
-deckCards.B.addEventListener('click', () => setActiveDeck('B'));
-document.getElementById('stopA').addEventListener('click', (e) => { e.stopPropagation(); stopDeck('A'); });
-document.getElementById('stopB').addEventListener('click', (e) => { e.stopPropagation(); stopDeck('B'); });
-
-// ============================================================ sliders / toggles
-const sliderDefs = [
-  { id: 'xfade', key: 'xfade' },
-  { id: 'master', key: 'master', valEl: 'masterVal' },
-  { id: 'speed', key: 'speed', valEl: 'speedVal' },
-  { id: 'zoom', key: 'zoom', valEl: 'zoomVal' },
-  { id: 'react', key: 'react', valEl: 'reactVal' },
-  { id: 'amtRgb', key: 'amtRgb' },
-  { id: 'amtKaleido', key: 'amtKaleido' },
-  { id: 'amtPixel', key: 'amtPixel' },
-  { id: 'strobeSpeed', key: 'strobeSpeed' },
-  { id: 'amtBlur', key: 'amtBlur' },
-  { id: 'amtGlitch', key: 'amtGlitch' },
-  { id: 'amtShake', key: 'amtShake' },
-  { id: 'amtPosterize', key: 'amtPosterize' },
-  { id: 'amtVignette', key: 'amtVignette' },
-  { id: 'textSize', key: 'textSize', valEl: 'textSizeVal', after: redrawText },
-  { id: 'textY', key: 'textY', valEl: 'textYVal', after: redrawText },
-  { id: 'lutMix', key: 'lutMix', valEl: 'lutMixVal' },
-];
-const sliderEls = {};
-for (const d of sliderDefs) {
-  const el = document.getElementById(d.id);
-  sliderEls[d.key] = { el, valEl: d.valEl ? document.getElementById(d.valEl) : null };
-  el.addEventListener('input', () => {
-    state[d.key] = parseFloat(el.value);
-    if (d.key === 'xfade') state.autoFade = false, syncToggleButtons();
-    updateSliderVal(d.key);
-    if (d.after) d.after();
-  });
-  updateSliderVal(d.key);
-}
-function updateSliderVal(key) {
-  const s = sliderEls[key];
-  if (s.valEl) s.valEl.textContent = state[key].toFixed(2);
-}
-function setSliderFromMidi(key, value) {
-  state[key] = value;
-  sliderEls[key].el.value = value;
-  updateSliderVal(key);
-}
-
-const fxButtons = [...document.querySelectorAll('.fx-toggle')];
-for (const btn of fxButtons) {
-  btn.addEventListener('click', () => toggleFx(btn.dataset.fx));
-}
-function toggleFx(name) {
-  state.fx[name] = !state.fx[name];
-  syncToggleButtons();
-  syncLeds();
-}
-
-const btnBlackout = document.getElementById('btnBlackout');
-const btnFreeze = document.getElementById('btnFreeze');
-const btnAutoFade = document.getElementById('btnAutoFade');
-btnBlackout.addEventListener('click', () => { state.blackout = !state.blackout; syncToggleButtons(); syncLeds(); });
-btnFreeze.addEventListener('click', () => { state.freeze = !state.freeze; syncToggleButtons(); syncLeds(); });
-btnAutoFade.addEventListener('click', () => { state.autoFade = !state.autoFade; syncToggleButtons(); syncLeds(); });
-
-function syncToggleButtons() {
-  for (const btn of fxButtons) btn.classList.toggle('on', state.fx[btn.dataset.fx]);
-  btnBlackout.classList.toggle('on', state.blackout);
-  btnFreeze.classList.toggle('on', state.freeze);
-  btnAutoFade.classList.toggle('on', state.autoFade);
-  btnText.classList.toggle('on', state.textOn);
-  btnLut.classList.toggle('on', state.lutOn);
-  btnBpmSync.classList.toggle('on', state.bpmSync);
-}
-
-// ============================================================ blend mode
-const blendEl = document.getElementById('blendMode');
-blendEl.addEventListener('change', () => { state.blendMode = parseInt(blendEl.value, 10); });
 
 // ============================================================ BPM clock / tap tempo
-const bpmClock = { value: 120, active: false, taps: [], start: performance.now() };
 const btnTap = document.getElementById('btnTap');
-const btnBpmSync = document.getElementById('btnBpmSync');
 const bpmDisplay = document.getElementById('bpmDisplay');
-const STROBE_DIVS = [0.5, 1, 2, 4, 8]; // strobe flashes per beat, picked by the STROBE slider
-
 function tapTempo() {
   const now = performance.now();
   if (bpmClock.taps.length && now - bpmClock.taps[bpmClock.taps.length - 1] > 2000) bpmClock.taps = [];
   bpmClock.taps.push(now);
   bpmClock.start = now; // re-phase to the tap
-  state.strobePhase = 0;
   if (bpmClock.taps.length >= 2) {
     const n = bpmClock.taps.length;
     const iv = (bpmClock.taps[n - 1] - bpmClock.taps[0]) / (n - 1);
     bpmClock.value = Math.round((60000 / iv) * 10) / 10;
     bpmClock.active = true;
   }
-  bpmDisplay.textContent = bpmClock.active ? bpmClock.value.toFixed(1) : '---';
+  bpmDisplay.textContent = bpmClock.active ? bpmClock.value.toFixed(1) : '120.0';
 }
 btnTap.addEventListener('click', tapTempo);
-btnBpmSync.addEventListener('click', () => { state.bpmSync = !state.bpmSync; syncToggleButtons(); });
 
-// ============================================================ scenes (state presets)
-const SCENE_SCALARS = [
-  'xfade', 'speed', 'react', 'master', 'zoom',
-  'amtRgb', 'amtKaleido', 'amtPixel', 'strobeSpeed',
-  'amtBlur', 'amtGlitch', 'amtShake', 'amtPosterize', 'amtVignette',
-  'blendMode', 'blackout', 'autoFade', 'bpmSync',
-  'textOn', 'textContent', 'textSize', 'textY', 'textColor', 'textFont',
-  'lutOn', 'lutMix', 'lutC0', 'lutC1', 'lutC2',
-];
-const sceneBtns = [...document.querySelectorAll('.scene-btn')];
-
-function sceneKey(i) { return 'vj808.scene.' + i; }
-
-function saveScene(i) {
-  const snap = {};
-  SCENE_SCALARS.forEach((k) => { snap[k] = state[k]; });
-  snap.fx = { ...state.fx };
-  snap.deck = { ...state.deck };
-  localStorage.setItem(sceneKey(i), JSON.stringify(snap));
-  markSceneButtons();
-  const btn = sceneBtns[i];
-  btn.classList.add('saved');
-  setTimeout(() => btn.classList.remove('saved'), 350);
-}
-
-function loadScene(i) {
-  const raw = localStorage.getItem(sceneKey(i));
-  if (!raw) return;
-  let snap;
-  try { snap = JSON.parse(raw); } catch { return; }
-  SCENE_SCALARS.forEach((k) => { if (snap[k] !== undefined) state[k] = snap[k]; });
-  if (snap.fx) state.fx = { ...state.fx, ...snap.fx };
-  ['A', 'B'].forEach((d) => {
-    const idx = snap.deck ? snap.deck[d] : null;
-    if (idx !== null && idx !== undefined && slots[idx]) {
-      state.deck[d] = idx;
-      state.deckSource[d] = slots[idx];
-    } else {
-      state.deck[d] = null;
-      state.deckSource[d] = null;
-    }
-  });
-  updateVideoPlayback();
-  syncAllUI();
-}
-
-function markSceneButtons() {
-  sceneBtns.forEach((btn, i) => btn.classList.toggle('has', !!localStorage.getItem(sceneKey(i))));
-}
-
-sceneBtns.forEach((btn, i) => {
-  btn.addEventListener('click', () => loadScene(i));
-  btn.addEventListener('contextmenu', (e) => { e.preventDefault(); saveScene(i); });
+// ============================================================ audio
+const audioStatus = document.getElementById('audioStatus');
+document.getElementById('btnAudio').addEventListener('click', async () => {
+  try {
+    await audio.init();
+    audioStatus.classList.add('on');
+    const b = document.getElementById('btnAudio');
+    b.classList.add('on');
+    b.title = 'Microphone active';
+  } catch (err) {
+    alert('Could not start microphone: ' + err.message);
+  }
 });
 
-// refresh every control from state (after scene load)
-function syncAllUI() {
-  for (const key of Object.keys(sliderEls)) {
-    sliderEls[key].el.value = state[key];
-    updateSliderVal(key);
+// ============================================================ MIDI (APC mini mk2)
+// faders -> MIDI CV node / pads -> PADS & STEP SEQ nodes (with LED feedback)
+const padHeld = new Uint8Array(64);
+let padEdges = [];
+const apc = new APCMini((ev) => {
+  if (ev.type === 'fader') midiVals[ev.index] = ev.value;
+  else if (ev.type === 'pad') { padHeld[ev.slot] = 1; padEdges.push({ slot: ev.slot, down: true }); }
+  else if (ev.type === 'padUp') { padHeld[ev.slot] = 0; padEdges.push({ slot: ev.slot, down: false }); }
+});
+const midiStatus = document.getElementById('midiStatus');
+const ledSent = new Int32Array(64).fill(-1);
+apc.onConnectionChange = (connected) => {
+  midiStatus.classList.toggle('on', connected);
+  if (connected) { apc.clearAll(); ledSent.fill(-1); }
+};
+apc.init().then(() => {
+  midiStatus.classList.toggle('on', apc.connected);
+  if (apc.connected) { apc.clearAll(); ledSent.fill(-1); }
+}).catch(() => { /* Web MIDI unavailable */ });
+
+// pad LED feedback: PERFORM nodes (PADS / STEP SEQ) publish their row state
+function syncPadLeds(ctx) {
+  if (!apc.connected) return;
+  const want = new Int32Array(64); // 0 = off
+  for (const node of editor.graph.nodes.values()) {
+    const type = NODE_TYPES[node.type];
+    if (!type.leds || !node.state) continue;
+    for (const l of type.leds(node, ctx)) {
+      if (l.slot < 0 || l.slot > 63) continue;
+      want[l.slot] = (PAD_COLORS[l.color] || 0) | (l.bright ? 256 : 0) | (l.pulse ? 512 : 0);
+    }
   }
-  blendEl.value = String(state.blendMode);
-  textInput.value = state.textContent;
-  textColorEl.value = state.textColor;
-  const fontOk = [...textFontEl.options].some((o) => o.value === state.textFont);
-  if (fontOk) textFontEl.value = state.textFont;
-  lutColorEls.forEach((el, i) => { el.value = state['lutC' + i]; });
-  lutPresetEl.value = 'custom';
-  redrawText();
-  redrawLut();
-  syncToggleButtons();
-  syncGridUI();
-  syncDeckCards();
-  syncLeds();
+  for (let i = 0; i < 64; i++) {
+    if (want[i] === ledSent[i]) continue;
+    ledSent[i] = want[i];
+    apc.setPadColor(i, want[i] & 255, !!(want[i] & 512), !(want[i] & 256));
+  }
 }
 
 // ============================================================ recording
@@ -415,7 +349,7 @@ btnRec.addEventListener('click', () => {
     if (at) recStream.addTrack(at);
   }
   const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
-  recorder = new MediaRecorder(recStream, { mimeType: mime, videoBitsPerSecond: 12_000_000 });
+  recorder = new MediaRecorder(recStream, { mimeType: mime, videoBitsPerSecond: getRecMbps() * 1_000_000 });
   recChunks = [];
   recorder.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
   recorder.onstop = () => {
@@ -424,277 +358,100 @@ btnRec.addEventListener('click', () => {
     a.href = URL.createObjectURL(blob);
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
-    a.download = `vj808_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.webm`;
+    a.download = `spanditur_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.webm`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     recorder = null;
     btnRec.classList.remove('rec-on');
-    btnRec.textContent = '⏺ REC';
+    btnRec.textContent = '⏺';
+    btnRec.title = 'Record output (webm)';
   };
   recorder.start(1000);
   btnRec.classList.add('rec-on');
-  btnRec.textContent = '⏹ 録画中';
+  btnRec.textContent = '⏹';
+  btnRec.title = 'Stop recording';
+});
+
+// ============================================================ output window
+let outputWin = null;
+document.getElementById('btnOutput').addEventListener('click', () => {
+  if (outputWin && !outputWin.closed) { outputWin.focus(); return; }
+  outputWin = window.open('output.html', 'spanditur-output', 'width=960,height=540');
 });
 
 // ============================================================ keyboard shortcuts
 window.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if (e.ctrlKey || e.metaKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+    if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); return; } // Ctrl+Shift+Z / Ctrl+Y
+    return;
+  }
   if (e.code === 'Space') { e.preventDefault(); tapTempo(); return; }
-  const k = e.key.toLowerCase();
-  if (k === 'b') { state.blackout = !state.blackout; syncToggleButtons(); syncLeds(); }
-  else if (k === 'f') { state.freeze = !state.freeze; syncToggleButtons(); syncLeds(); }
-  else if (k === 't') { state.textOn = !state.textOn; syncToggleButtons(); syncLeds(); }
-});
-
-// ============================================================ LUT color grade
-const LUT_PRESETS = {
-  sunset: ['#2b0a3d', '#e0342b', '#f5c53c'],
-  v808:   ['#1a0505', '#e0342b', '#f2e8d5'],
-  neon:   ['#0b0033', '#ff2bd6', '#00eaff'],
-  ocean:  ['#001030', '#0077aa', '#aef1ff'],
-  purple: ['#10002b', '#7b2cbf', '#e0aaff'],
-  forest: ['#04160a', '#2d6a4f', '#d8f3dc'],
-};
-const btnLut = document.getElementById('btnLut');
-const lutPresetEl = document.getElementById('lutPreset');
-const lutColorEls = ['lutC0', 'lutC1', 'lutC2'].map((id) => document.getElementById(id));
-const lutBar = document.getElementById('lutBar');
-const lutCtx = mixer.lutCanvas.getContext('2d');
-
-function redrawLut() {
-  const W = mixer.lutCanvas.width, H = mixer.lutCanvas.height;
-  const g = lutCtx.createLinearGradient(0, 0, W, 0);
-  g.addColorStop(0, state.lutC0);
-  g.addColorStop(0.5, state.lutC1);
-  g.addColorStop(1, state.lutC2);
-  lutCtx.fillStyle = g;
-  lutCtx.fillRect(0, 0, W, H);
-  mixer.lutTex.needsUpdate = true;
-  lutBar.style.background = `linear-gradient(90deg, ${state.lutC0}, ${state.lutC1}, ${state.lutC2})`;
-}
-
-lutColorEls.forEach((el, i) => {
-  el.addEventListener('input', () => {
-    state['lutC' + i] = el.value;
-    lutPresetEl.value = 'custom';
-    if (!state.lutOn) { state.lutOn = true; syncToggleButtons(); }
-    redrawLut();
-  });
-});
-lutPresetEl.addEventListener('change', () => {
-  const p = LUT_PRESETS[lutPresetEl.value];
-  if (!p) return;
-  [state.lutC0, state.lutC1, state.lutC2] = p;
-  lutColorEls.forEach((el, i) => { el.value = p[i]; });
-  if (!state.lutOn) { state.lutOn = true; syncToggleButtons(); }
-  redrawLut();
-});
-btnLut.addEventListener('click', () => { state.lutOn = !state.lutOn; syncToggleButtons(); });
-
-// ============================================================ text overlay
-const textInput = document.getElementById('textInput');
-const btnText = document.getElementById('btnText');
-const textColorEl = document.getElementById('textColor');
-const textCtx = mixer.textCanvas.getContext('2d');
-
-function redrawText() {
-  const W = mixer.textCanvas.width, H = mixer.textCanvas.height;
-  textCtx.clearRect(0, 0, W, H);
-  const lines = state.textContent.split('\n');
-  if (state.textContent.trim()) {
-    const size = state.textSize * H;
-    textCtx.font = `bold ${size}px ${state.textFont}`;
-    textCtx.textAlign = 'center';
-    textCtx.textBaseline = 'middle';
-    textCtx.fillStyle = state.textColor;
-    textCtx.shadowColor = state.textColor;
-    textCtx.shadowBlur = size * 0.25;
-    const lineH = size * 1.2;
-    const y0 = state.textY * H - ((lines.length - 1) * lineH) / 2;
-    lines.forEach((l, i) => textCtx.fillText(l, W / 2, y0 + i * lineH));
-  }
-  mixer.textTex.needsUpdate = true;
-}
-
-textInput.addEventListener('input', () => {
-  state.textContent = textInput.value;
-  if (state.textContent.trim() && !state.textOn) { state.textOn = true; syncToggleButtons(); syncLeds(); }
-  redrawText();
-});
-textColorEl.addEventListener('input', () => { state.textColor = textColorEl.value; redrawText(); });
-const textFontEl = document.getElementById('textFont');
-textFontEl.addEventListener('change', () => { state.textFont = textFontEl.value; redrawText(); });
-btnText.addEventListener('click', () => { state.textOn = !state.textOn; syncToggleButtons(); syncLeds(); });
-
-// ============================================================ audio
-const audioStatus = document.getElementById('audioStatus');
-document.getElementById('btnAudio').addEventListener('click', async () => {
-  try {
-    await audio.init();
-    audioStatus.classList.add('on');
-    document.getElementById('btnAudio').textContent = '🎤 マイク動作中';
-  } catch (err) {
-    alert('マイクを開始できませんでした: ' + err.message);
-  }
-});
-
-// ============================================================ MIDI (APC mini mk2)
-// scene buttons (right column, top→bottom) = FX toggles in UI order
-const SCENE_FX = ['invert', 'mirror', 'bw', 'feedback', 'kaleido', 'rgb', 'pixel', 'strobe'];
-// faders CC48-56: crossfade, speed, react, rgb, kaleido, pixel, strobe, zoom, master
-const FADER_MAP = [
-  { key: 'xfade', min: 0, max: 1 },
-  { key: 'speed', min: 0, max: 2 },
-  { key: 'react', min: 0, max: 2 },
-  { key: 'amtRgb', min: 0, max: 1 },
-  { key: 'amtKaleido', min: 0, max: 1 },
-  { key: 'amtPixel', min: 0, max: 1 },
-  { key: 'strobeSpeed', min: 0, max: 1 },
-  { key: 'zoom', min: 0.5, max: 3 },
-  { key: 'master', min: 0, max: 1 },
-];
-
-const apc = new APCMini((ev) => {
-  if (ev.type === 'pad') {
-    triggerSlot(ev.slot, state.activeDeck);
-  } else if (ev.type === 'fader') {
-    const m = FADER_MAP[ev.index];
-    if (!m) return;
-    if (m.key === 'xfade') { state.autoFade = false; syncToggleButtons(); }
-    setSliderFromMidi(m.key, m.min + (m.max - m.min) * ev.value);
-  } else if (ev.type === 'scene') {
-    const fx = SCENE_FX[ev.index];
-    if (fx) toggleFx(fx);
-  } else if (ev.type === 'track') {
-    switch (ev.index) {
-      case 0: setActiveDeck('A'); break;
-      case 1: setActiveDeck('B'); break;
-      case 2: stopDeck('A'); break;
-      case 3: stopDeck('B'); break;
-      case 4: state.blackout = !state.blackout; break;
-      case 5: state.freeze = !state.freeze; break;
-      case 6: state.autoFade = !state.autoFade; break;
-      case 7: state.textOn = !state.textOn; break;
-    }
-    syncToggleButtons();
-    syncLeds();
-  }
-});
-
-const midiStatus = document.getElementById('midiStatus');
-apc.onConnectionChange = (connected) => {
-  midiStatus.classList.toggle('on', connected);
-  if (connected) { apc.clearAll(); syncLeds(); }
-};
-apc.init().then(() => {
-  midiStatus.classList.toggle('on', apc.connected);
-  if (apc.connected) { apc.clearAll(); syncLeds(); }
-}).catch(() => { /* Web MIDI unavailable */ });
-
-function slotColor(s) {
-  if (!s) return PAD_COLORS.off;
-  if (s.type === 'shader') return PAD_COLORS.cyan;
-  if (s.type === 'three') return PAD_COLORS.purple;
-  return PAD_COLORS.orange;
-}
-
-function syncLeds() {
-  if (!apc.connected) return;
-  for (let i = 0; i < 64; i++) {
-    const onA = state.deck.A === i;
-    const onB = state.deck.B === i;
-    let color = slotColor(slots[i]);
-    let pulse = false;
-    // match the UI: Deck A = red LED, Deck B = white LED
-    if (onA && onB) { color = PAD_COLORS.magenta; pulse = true; }
-    else if (onA) { color = PAD_COLORS.red; pulse = true; }
-    else if (onB) { color = PAD_COLORS.white; pulse = true; }
-    apc.setPadColor(i, color, pulse);
-  }
-  apc.setTrackLed(0, state.activeDeck === 'A' ? 1 : 0);
-  apc.setTrackLed(1, state.activeDeck === 'B' ? 1 : 0);
-  apc.setTrackLed(2, state.deck.A !== null ? 1 : 0);
-  apc.setTrackLed(3, state.deck.B !== null ? 1 : 0);
-  apc.setTrackLed(4, state.blackout ? 2 : 0);
-  apc.setTrackLed(5, state.freeze ? 2 : 0);
-  apc.setTrackLed(6, state.autoFade ? 1 : 0);
-  apc.setTrackLed(7, state.textOn ? 1 : 0);
-  SCENE_FX.forEach((fx, i) => apc.setSceneLed(i, state.fx[fx] ? 1 : 0));
-}
-
-// ============================================================ output window
-let outputWin = null;
-document.getElementById('btnOutput').addEventListener('click', () => {
-  if (outputWin && !outputWin.closed) { outputWin.focus(); return; }
-  outputWin = window.open('output.html', 'vj-output', 'width=960,height=540');
-});
-
-// ============================================================ resolution
-document.getElementById('selRes').addEventListener('change', (e) => {
-  const [w, h] = e.target.value.split('x').map(Number);
-  RW = w; RH = h;
-  canvas.width = w; canvas.height = h;
-  mixer.setSize(w, h);
 });
 
 // ============================================================ render loop
-const mBass = document.getElementById('mBass');
-const mMid = document.getElementById('mMid');
-const mTreble = document.getElementById('mTreble');
-const mBeat = document.getElementById('mBeat');
-
 let last = performance.now();
-let autoFadePhase = 0;
-function loop(now) {
-  requestAnimationFrame(loop);
+let frameCount = 0;
+
+function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   const t = now / 1000;
 
   audio.update();
 
-  const bpmOn = state.bpmSync && bpmClock.active;
-
-  // strobe frequency: BPM-synced divisions when the clock runs, free-run otherwise
-  const strobeHz = bpmOn
-    ? (bpmClock.value / 60) * STROBE_DIVS[Math.min(4, Math.floor(state.strobeSpeed * 5))]
-    : 2 + 16 * state.strobeSpeed;
-  state.strobePhase = (state.strobePhase + dt * strobeHz) % 1024;
-
-  if (bpmOn) {
-    // beat pulse drives the visuals even without mic input
-    const beatPhase = ((now - bpmClock.start) / 1000) * (bpmClock.value / 60);
-    audio.beat = Math.max(audio.beat, Math.exp(-5 * (beatPhase % 1)));
-    bpmDisplay.classList.toggle('tick', beatPhase % 1 < 0.15);
-  } else {
-    bpmDisplay.classList.remove('tick');
+  const beats = ((now - bpmClock.start) / 1000) * (bpmClock.value / 60);
+  if (bpmClock.active) {
+    // BPM beat pulse also drives audio-reactive sources when there is no mic
+    audio.beat = Math.max(audio.beat, Math.exp(-5 * (beats % 1)));
+    bpmDisplay.classList.toggle('tick', beats % 1 < 0.15);
   }
 
-  if (state.autoFade) {
-    // full A->B->A cycle: 16 beats when synced, ~15s free-run
-    const period = bpmOn ? (16 * 60) / bpmClock.value : 15;
-    autoFadePhase = (autoFadePhase + dt / period) % 1;
-    state.xfade = 0.5 - 0.5 * Math.cos(autoFadePhase * Math.PI * 2);
-    sliderEls.xfade.el.value = state.xfade;
+  const ctx = {
+    t, dt, audio,
+    beats, bpm: bpmClock.value, bpmActive: bpmClock.active,
+    midi: midiVals, padHeld, padEdges,
+  };
+  engine.render(editor.graph, ctx);
+  padEdges.length = 0; // pad edge events are one-frame only
+  syncPadLeds(ctx);
+
+  // hidden tabs are not composited, so push captured frames explicitly
+  if (document.hidden && vTrack.requestFrame) {
+    try { vTrack.requestFrame(); } catch { /* not a CanvasCaptureMediaStreamTrack */ }
   }
 
-  if (!state.freeze) mixer.render(state, t, dt);
-
-  mBass.style.width = `${Math.min(audio.bass * 130, 100)}%`;
-  mMid.style.width = `${Math.min(audio.mid * 130, 100)}%`;
-  mTreble.style.width = `${Math.min(audio.treble * 130, 100)}%`;
-  mBeat.style.width = `${audio.beat * 100}%`;
+  // nodes flag _uiDirty when they change their own params (SEQ pads, MOTION REC auto-stop)
+  if (++frameCount % 30 === 0) {
+    for (const node of editor.graph.nodes.values()) {
+      if (node._uiDirty) { editor.refreshNode(node.id); node._uiDirty = false; }
+    }
+  }
 }
 
-// ============================================================ init
-redrawLut();
-markSceneButtons();
-syncGridUI();
-syncDeckCards();
-setActiveDeck('A');
-syncToggleButtons();
-triggerSlot(0, 'A'); // start with something on screen
+function loop(now) {
+  requestAnimationFrame(loop);
+  frame(now);
+}
 requestAnimationFrame(loop);
+
+// ============================================================ background keep-alive
+// rAF stops when the tab is hidden (minimized / fully occluded). Fall back to a
+// Web Worker metronome — worker timers are exempt from background throttling —
+// so the output window and REC keep running. start.bat additionally launches
+// Chrome with --disable-background-timer-throttling etc. as a belt-and-braces.
+const vTrack = stream.getVideoTracks()[0];
+const tickWorker = new Worker(URL.createObjectURL(new Blob([
+  'let iv=null;onmessage=(e)=>{clearInterval(iv);iv=null;if(e.data>0)iv=setInterval(()=>postMessage(0),e.data);};',
+], { type: 'text/javascript' })));
+tickWorker.onmessage = () => {
+  if (document.hidden) frame(performance.now()); // rAF path resumes when visible
+};
+document.addEventListener('visibilitychange', () => {
+  tickWorker.postMessage(document.hidden ? 33 : 0); // ~30fps while hidden
+});
 
 window.addEventListener('beforeunload', () => { if (apc.connected) apc.clearAll(); });

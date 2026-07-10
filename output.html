@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>VJ System — Output</title>
+<title>Spanditur — Output</title>
 <style>
   html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;cursor:none}
   video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
@@ -15,7 +15,7 @@
 </head>
 <body>
 <video id="v" autoplay muted playsinline></video>
-<div id="hint">クリック / Fキー で全画面切替</div>
+<div id="hint">Click or F to toggle fullscreen</div>
 <script>
 const v = document.getElementById('v');
 const hint = document.getElementById('hint');
@@ -23,8 +23,8 @@ let attached = false;
 
 function attach() {
   try {
-    if (window.opener && !window.opener.closed && window.opener.__vjGetStream) {
-      const s = window.opener.__vjGetStream();
+    if (window.opener && !window.opener.closed && window.opener.__spanditurStream) {
+      const s = window.opener.__spanditurStream();
       if (s) {
         v.srcObject = s;
         v.play().catch(() => {});

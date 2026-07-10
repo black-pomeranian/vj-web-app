@@ -1,208 +1,67 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>VJ System — Control</title>
+<title>Spanditur — Patch</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <header id="topbar">
   <div class="logo">
-    <h1>VJ<span class="mdl">-808</span></h1>
-    <span class="logo-sub">Visual Composer</span>
+    <h1>Spanditur</h1>
   </div>
   <div class="top-controls">
+    <button id="btnUndo" class="btn" title="Undo (Ctrl+Z)" disabled>↶</button>
+    <button id="btnRedo" class="btn" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
     <span class="status" id="midiStatus"><span class="dot"></span>MIDI</span>
     <span class="status" id="audioStatus"><span class="dot"></span>AUDIO</span>
-    <button id="btnAudio" class="btn">🎤 マイク開始</button>
-    <select id="selRes" class="btn">
-      <option value="960x540">960×540</option>
-      <option value="1280x720" selected>1280×720</option>
-      <option value="1920x1080">1920×1080</option>
-    </select>
-    <button id="btnRec" class="btn" title="出力を録画 (webm)">⏺ REC</button>
-    <button id="btnOutput" class="btn primary">🖥 出力ウィンドウ</button>
+    <button id="btnAudio" class="btn" title="Enable microphone (audio-reactive)">🎤</button>
+    <button id="btnTap" class="btn key-red" title="Tap tempo — click or Space (BEAT node / LFO SYNC follow this)">TAP</button>
+    <span id="bpmDisplay" class="bpm-display">120.0</span>
+    <button id="btnRec" class="btn" title="Record output (webm)">⏺</button>
+    <button id="btnAI" class="btn" title="Generate nodes with AI">🤖</button>
+    <button id="btnSettings" class="btn" title="Settings">⚙</button>
+    <button id="btnOutput" class="btn primary" title="Open output window">🖥</button>
   </div>
 </header>
 
 <main id="layout">
-  <!-- ===== Clip grid ===== -->
-  <section id="gridPanel" class="panel">
-    <div class="panel-title">
-      CLIPS <span class="hint">クリック=トリガー / 右クリック=もう一方のデッキ / 動画をドロップで登録</span>
+  <aside id="side">
+    <div class="side-sec">
+      <div class="sec-title">PROGRAM OUT</div>
+      <div id="monitorWrap"><canvas id="mainCanvas"></canvas></div>
     </div>
-    <div id="clipGrid"></div>
-    <div class="deck-cards">
-      <div id="deckCardA" class="deck-card a">
-        <div class="deck-head">DECK A <span class="tag">操作中</span></div>
-        <div class="deck-now" id="nowA">—</div>
-        <button class="btn stop-btn" id="stopA">■ STOP</button>
+
+    <div class="side-sec grow">
+      <div class="sec-title">MODULES <span class="hint">click: add · right-click: hide/delete</span></div>
+      <div id="palette"></div>
+    </div>
+
+    <div class="side-sec">
+      <div class="sec-title">PATCH</div>
+      <div id="presetRow"></div>
+      <div class="quick-row">
+        <button id="btnNew" class="btn" title="New patch">📄 NEW</button>
+        <button id="btnExport" class="btn" title="Export patch to a JSON file">💾 EXPORT</button>
+        <label class="btn file-btn" title="Import a patch JSON file">📂 IMPORT<input type="file" id="importFile" accept=".json" hidden></label>
       </div>
-      <div id="deckCardB" class="deck-card b">
-        <div class="deck-head">DECK B <span class="tag">操作中</span></div>
-        <div class="deck-now" id="nowB">—</div>
-        <button class="btn stop-btn" id="stopB">■ STOP</button>
-      </div>
-    </div>
-    <div class="hint-line">カードをクリックすると操作先のデッキが切り替わります(グリッドのクリック先)</div>
-    <div class="deck-row">
-      <label class="file-btn btn">📁 動画を追加<input type="file" id="fileInput" accept="video/*" multiple hidden></label>
-      <button id="btnCamera" class="btn" title="Webカメラを空きスロットに登録">📷 カメラ</button>
-      <button id="btnScreen" class="btn" title="画面キャプチャを空きスロットに登録">🖥 画面</button>
-    </div>
-  </section>
-
-  <!-- ===== Preview / mixer ===== -->
-  <section id="mixPanel" class="panel">
-    <div class="panel-title">PROGRAM OUT</div>
-    <div id="previewWrap"><canvas id="mainCanvas"></canvas></div>
-    <div class="xfade-row">
-      <span class="xlabel a">A</span>
-      <input type="range" id="xfade" min="0" max="1" step="0.001" value="0.5">
-      <span class="xlabel b">B</span>
-      <select id="blendMode" class="btn blend-select" title="A/B合成モード">
-        <option value="0">MIX</option>
-        <option value="1">ADD</option>
-        <option value="2">MULT</option>
-        <option value="3">SCREEN</option>
-        <option value="4">DIFF</option>
-      </select>
-    </div>
-    <div class="quick-row">
-      <button id="btnBlackout" class="btn toggle">BLACKOUT</button>
-      <button id="btnFreeze" class="btn toggle">FREEZE</button>
-      <button id="btnAutoFade" class="btn toggle">AUTO FADE</button>
-    </div>
-    <div class="quick-row tempo-row">
-      <button id="btnTap" class="btn key-red" title="クリックまたはスペースキーで拍を刻む">TAP</button>
-      <span id="bpmDisplay" class="bpm-display">---</span>
-      <button id="btnBpmSync" class="btn toggle" title="STROBE / AUTO FADE / ビートをBPMに同期">BPM SYNC</button>
-      <span class="scene-label">SCENE</span>
-      <button class="btn scene-btn" data-scene="0">1</button>
-      <button class="btn scene-btn" data-scene="1">2</button>
-      <button class="btn scene-btn" data-scene="2">3</button>
-      <button class="btn scene-btn" data-scene="3">4</button>
-    </div>
-    <div class="slider-row"><label>MASTER</label><input type="range" id="master" min="0" max="1" step="0.001" value="1"><span class="val" id="masterVal">1.00</span></div>
-    <div class="slider-row"><label>SPEED</label><input type="range" id="speed" min="0" max="2" step="0.001" value="1"><span class="val" id="speedVal">1.00</span></div>
-    <div class="slider-row"><label>ZOOM</label><input type="range" id="zoom" min="0.5" max="3" step="0.001" value="1"><span class="val" id="zoomVal">1.00</span></div>
-
-    <div class="mix-split">
-    <div class="sub">
-    <div class="panel-title mt">TEXT OVERLAY</div>
-    <div class="text-row">
-      <textarea id="textInput" rows="2" placeholder="出力に表示するテキスト(改行可)"></textarea>
-    </div>
-    <div class="text-row">
-      <select id="textFont" class="btn text-font-select">
-        <option value='"Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif' style='font-family:"Segoe UI","Yu Gothic UI",sans-serif'>ゴシック(標準)</option>
-        <option value='"Yu Mincho", "MS Mincho", serif' style='font-family:"Yu Mincho",serif'>明朝</option>
-        <option value='Impact, "Arial Black", "Yu Gothic UI", sans-serif' style='font-family:Impact,sans-serif'>極太(Impact)</option>
-        <option value='Georgia, "Times New Roman", serif' style='font-family:Georgia,serif'>セリフ(Georgia)</option>
-        <option value='Consolas, "Courier New", monospace' style='font-family:Consolas,monospace'>等幅(Consolas)</option>
-        <option value='"Segoe Script", "Comic Sans MS", cursive' style='font-family:"Segoe Script",cursive'>筆記体(Segoe Script)</option>
-        <option value='"HGP創英角ﾎﾟｯﾌﾟ体", "HG創英角ﾎﾟｯﾌﾟ体", "Yu Gothic UI", sans-serif' style='font-family:"HGP創英角ﾎﾟｯﾌﾟ体",sans-serif'>ポップ体</option>
-        <option value='"UD デジタル 教科書体 NK-B", "UD デジタル 教科書体 N-B", "Yu Gothic UI", sans-serif' style='font-family:"UD デジタル 教科書体 NK-B",sans-serif'>教科書体</option>
-      </select>
-    </div>
-    <div class="quick-row">
-      <button id="btnText" class="btn toggle">TEXT 表示</button>
-      <input type="color" id="textColor" value="#ffffff" title="テキストの色">
-    </div>
-    <div class="slider-row"><label>SIZE</label><input type="range" id="textSize" min="0.03" max="0.35" step="0.001" value="0.12"><span class="val" id="textSizeVal">0.12</span></div>
-    <div class="slider-row"><label>POS Y</label><input type="range" id="textY" min="0" max="1" step="0.001" value="0.5"><span class="val" id="textYVal">0.50</span></div>
     </div>
 
-    <div class="sub">
-    <div class="panel-title mt">COLOR GRADE <span class="hint">輝度→LUT</span></div>
-    <div class="quick-row">
-      <button id="btnLut" class="btn toggle">LUT 適用</button>
-      <select id="lutPreset" class="btn" style="flex:1">
-        <option value="sunset" selected>SUNSET</option>
-        <option value="v808">808</option>
-        <option value="neon">NEON</option>
-        <option value="ocean">OCEAN</option>
-        <option value="purple">PURPLE</option>
-        <option value="forest">FOREST</option>
-        <option value="custom">カスタム</option>
-      </select>
+    <div class="side-sec help">
+      <div class="sec-title">HOW TO PATCH</div>
+      Drag between ports to connect cables<br>
+      <span class="cable-hint tex">━</span> video signal / <span class="cable-hint cv">─</span> CV (control)<br>
+      A CV port overrides its slider<br>
+      header dot = active / bypass (source stops, FX passes through)<br>
+      Shift+click / Shift+drag = multi-select · move or Del together<br>
+      right-click = disconnect cable / Del = delete node<br>
+      drag background = pan / wheel = zoom<br>
+      Space = TAP
     </div>
-    <div class="lut-colors">
-      <label>暗部<input type="color" id="lutC0" value="#2b0a3d"></label>
-      <label>中間<input type="color" id="lutC1" value="#e0342b"></label>
-      <label>明部<input type="color" id="lutC2" value="#f5c53c"></label>
-    </div>
-    <div id="lutBar" title="現在のLUTグラデーション"></div>
-    <div class="slider-row"><label>MIX</label><input type="range" id="lutMix" min="0" max="1" step="0.001" value="1"><span class="val" id="lutMixVal">1.00</span></div>
-    </div>
-    </div>
-  </section>
+  </aside>
 
-  <!-- ===== FX / audio ===== -->
-  <section id="fxPanel" class="panel">
-    <div class="panel-title">FX</div>
-    <div class="fx-grid">
-    <div class="fx-item"><button class="btn toggle fx-toggle key-red" data-fx="invert">INVERT</button></div>
-    <div class="fx-item"><button class="btn toggle fx-toggle key-red" data-fx="mirror">MIRROR</button></div>
-    <div class="fx-item"><button class="btn toggle fx-toggle key-orange" data-fx="bw">B&amp;W</button></div>
-    <div class="fx-item"><button class="btn toggle fx-toggle key-orange" data-fx="feedback">TRAILS</button></div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-yellow" data-fx="kaleido">KALEIDO</button>
-      <input type="range" id="amtKaleido" min="0" max="1" step="0.001" value="0.5">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-yellow" data-fx="rgb">RGB SHIFT</button>
-      <input type="range" id="amtRgb" min="0" max="1" step="0.001" value="0.3">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-white" data-fx="pixel">PIXELATE</button>
-      <input type="range" id="amtPixel" min="0" max="1" step="0.001" value="0.4">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-white" data-fx="strobe">STROBE</button>
-      <input type="range" id="strobeSpeed" min="0" max="1" step="0.001" value="0.5">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-yellow" data-fx="blur">BLUR</button>
-      <input type="range" id="amtBlur" min="0" max="1" step="0.001" value="0.5">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-white" data-fx="glitch">GLITCH</button>
-      <input type="range" id="amtGlitch" min="0" max="1" step="0.001" value="0.5">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-white" data-fx="shake">SHAKE</button>
-      <input type="range" id="amtShake" min="0" max="1" step="0.001" value="0.5">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-orange" data-fx="posterize">POSTERIZE</button>
-      <input type="range" id="amtPosterize" min="0" max="1" step="0.001" value="0.5">
-    </div>
-    <div class="fx-item">
-      <button class="btn toggle fx-toggle key-orange" data-fx="vignette">VIGNETTE</button>
-      <input type="range" id="amtVignette" min="0" max="1" step="0.001" value="0.6">
-    </div>
-    <div class="fx-item"><button class="btn toggle fx-toggle key-red" data-fx="edge">EDGE</button></div>
-    </div>
-
-    <div class="panel-title mt">AUDIO REACT</div>
-    <div class="slider-row"><label>REACT</label><input type="range" id="react" min="0" max="2" step="0.001" value="1"><span class="val" id="reactVal">1.00</span></div>
-    <div class="meter-row"><label>BASS</label><div class="meter"><div id="mBass"></div></div></div>
-    <div class="meter-row"><label>MID</label><div class="meter"><div id="mMid"></div></div></div>
-    <div class="meter-row"><label>TREBLE</label><div class="meter"><div id="mTreble"></div></div></div>
-    <div class="meter-row"><label>BEAT</label><div class="meter"><div id="mBeat" class="beat"></div></div></div>
-
-    <div class="panel-title mt">APC MINI MK2</div>
-    <div class="mapping-note">
-      パッド8×8 = クリップ / Fader1 = クロスフェード<br>
-      F2 速度 F3 REACT F4 RGB F5 KALEIDO<br>
-      F6 PIXEL F7 STROBE F8 ZOOM F9 マスター<br>
-      右列ボタン = FXトグル<br>
-      下段 = A選択 B選択 / STOP A・B /<br>
-      BLACKOUT FREEZE AUTOFADE TEXT
-    </div>
-  </section>
+  <section id="patch"></section>
 </main>
 
 <script type="module" src="js/main.js"></script>

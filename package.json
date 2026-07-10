@@ -1,8 +1,8 @@
 {
-  "name": "vj-system-web",
-  "version": "1.0.0",
+  "name": "spanditur",
+  "version": "2.0.0",
   "private": true,
-  "description": "Browser-based VJ app with APC mini mk2 control and audio-reactive visuals",
+  "description": "Spanditur — browser-based modular video synth. Patch sources, FX and CV modulators like a modular synthesizer. APC mini mk2 + audio-reactive + AI node generation.",
   "scripts": {
     "start": "node server.js"
   }
