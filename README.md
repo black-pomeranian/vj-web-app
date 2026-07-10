@@ -39,6 +39,8 @@ npm start        # または start.bat をダブルクリック
 | CAMERA | Webカメラ |
 | NOISE | FBMノイズ(DISPLACEの変位元に最適) |
 | COLOR | 単色(BRIGHTにLFOを挿すとストロボ光源) |
+| RAMP | 2色グラデーション(横/縦/放射/斜め、REPEAT・PHASE)。PHASEにLFOでスクロール。DISPLACE/MASK/LUTの素材に(TouchDesigner Ramp相当) |
+| SHAPE | 円/矩形/リング生成(SIZE・SOFT、アスペクト補正)。MASKやスポットライトの素材に。SIZEを音で脈動(TouchDesigner Circle/Rectangle相当) |
 | TEXT | テキスト。背景色(BG)と透明度(BG ALPHA)を設定可。BG ALPHA=0で背景が消え、MIXのADDで前景だけ重ねられる |
 
 ### 3D(モジュラー3Dシーン)
@@ -52,9 +54,9 @@ npm start        # または start.bat をダブルクリック
 | 3D LIGHT | ライト(Directional / Point / Ambient、INTENSITY・ANGLE が CV可) |
 
 ### FX(映像イン→映像アウト)
-XFORM(ズーム/回転/移動)・KALEIDO・MIRROR・TILE・RGB SHIFT・PIXELATE・BLUR・GLITCH・POSTERIZE・EDGE・INVERT・B&W・COLOR ADJ(色相/彩度/明度)・LUT(グラデーションマップ)・VIGNETTE・STROBE・TRAILS(残像フィードバック)
+XFORM(ズーム/回転/移動)・KALEIDO・MIRROR・TILE・RGB SHIFT・PIXELATE・BLUR・GLITCH・POSTERIZE・EDGE・INVERT・B&W・COLOR ADJ(色相/彩度/明度)・LEVEL(明度/コントラスト/ガンマ/不透明度/反転, TouchDesigner Level相当)・CHROMAKEY(指定色を抜く=グリーンバック合成)・LUT(グラデーションマップ)・VIGNETTE・STROBE・TRAILS(残像フィードバック)
 
-ほぼ全ての量パラメータが CV変調可能。例: LFO→KALEIDOのSEG、AUDIOのBASS→RGB SHIFTの量、BEATのPULSE→TRAILS。
+ほぼ全ての量パラメータが CV変調可能。例: LFO→KALEIDOのSEG、AUDIOのBASS→RGB SHIFTの量、BEATのPULSE→TRAILS。CHROMAKEYは抜いた部分を黒にするのでMIXのOVER/ADDで重ねられる。
 
 ### MIX(2系統合成)
 | モジュール | 説明 |
@@ -77,6 +79,7 @@ XFORM(ズーム/回転/移動)・KALEIDO・MIRROR・TILE・RGB SHIFT・PIXELATE�
 | KNOB | 手動の定数CV |
 | MATH | CV演算(加減乗・MIN/MAX・反転・比較ゲート) |
 | S&H | ランダム サンプル&ホールド(GLIDEで滑らかに) |
+| LAG | CVを平滑化(RISE/FALL別指定)。ジッタの多いAUDIO/MIDIをなめらかに(TouchDesigner Lag相当) |
 
 ### OUTPUT
 最終出力。MASTER(CV可)。削除不可。

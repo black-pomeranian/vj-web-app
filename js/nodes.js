@@ -20,12 +20,12 @@ const CAT_LABEL = { source: 'SOURCE', '3d': '3D', fx: 'FX', mix: 'MIX', ctrl: 'C
 // static host). The primary path is dynamic discovery, so a dropped-in file is
 // picked up automatically; this only keeps the built-ins working offline.
 const FALLBACK = [
-  'gen.js', 'particles.js', 'three.js', 'mesh3d.js', 'cam3d.js', 'light3d.js', 'video.js', 'camera.js', 'noise.js', 'color.js', 'text.js',
+  'gen.js', 'particles.js', 'ramp.js', 'shape.js', 'three.js', 'mesh3d.js', 'cam3d.js', 'light3d.js', 'video.js', 'camera.js', 'noise.js', 'color.js', 'text.js',
   'xform.js', 'kaleido.js', 'mirror.js', 'tile.js', 'rgb.js', 'pixel.js', 'blur.js',
-  'glitch.js', 'poster.js', 'edge.js', 'invert.js', 'bw.js', 'hsv.js', 'lut.js',
+  'glitch.js', 'poster.js', 'edge.js', 'invert.js', 'bw.js', 'hsv.js', 'level.js', 'chromakey.js', 'lut.js',
   'vignette.js', 'strobe.js', 'trails.js', 'mix.js', 'switch.js', 'displace.js', 'mask.js',
   'lfo.js', 'audio.js', 'beat.js', 'midi.js', 'pads.js', 'seq.js', 'mrec.js',
-  'knob.js', 'math.js', 'sh.js', 'out.js',
+  'knob.js', 'math.js', 'sh.js', 'lag.js', 'out.js',
 ];
 
 function register(id, def) {

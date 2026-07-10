@@ -88,7 +88,7 @@ try {
 
   // every FX / MIX node in one long chain, all CV-able params driven by MATH(LFO, AUDIO)
   const fxIds = ['xform', 'kaleido', 'mirror', 'tile', 'rgb', 'pixel', 'blur', 'glitch',
-    'poster', 'edge', 'invert', 'bw', 'hsv', 'lut', 'vignette', 'strobe', 'trails',
+    'poster', 'edge', 'invert', 'bw', 'hsv', 'level', 'chromakey', 'lut', 'vignette', 'strobe', 'trails',
     'mix', 'displace', 'mask'];
   {
     const nodes = [
@@ -104,6 +104,7 @@ try {
       { id: 40, type: 'pads' },
       { id: 41, type: 'seq' },
       { id: 42, type: 'mrec', params: { rec: true }, inputs: { in: { n: 3, p: 'out' } } },
+      { id: 43, type: 'lag', inputs: { in: { n: 3, p: 'out' } } },
     ];
     let prev = 1, id = 10;
     for (const typeId of fxIds) {
@@ -129,6 +130,18 @@ try {
     ]);
     for (let f = 0; f < 3; f++) engine.render(g, ctx(40 + f * 0.016));
     log.push('particles ok');
+  }
+
+  // RAMP + SHAPE sources
+  {
+    const g = makeGraph([
+      { id: 1, type: 'ramp', params: { type: 2 } },
+      { id: 2, type: 'shape', params: { type: 0 } },
+      { id: 3, type: 'mask', inputs: { a: { n: 1, p: 'out' }, b: { n: 2, p: 'out' } } },
+      { id: 100, type: 'out', inputs: { in: { n: 3, p: 'out' } } },
+    ]);
+    engine.render(g, ctx(44));
+    log.push('ramp + shape + mask ok');
   }
 
   // SWITCH router with variadic inputs
