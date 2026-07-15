@@ -1,25 +1,24 @@
 import { toggle, color, slider } from '../node-kit.js';
-import { loadVision, getFileset, acquireCamera, makeCanvasTex, nextTs, blit, stopCV, MODELS } from './_cv.js';
+import { loadVision, getFileset, makeCanvasTex, nextTs, blit, stopCV, disposeCV, texToCanvas, MODELS } from './_cv.js';
 
-// AI face mesh: MediaPipe FaceLandmarker draws the 468-point wireframe mask over
-// each face from the webcam — a shimmering tesselation plus coloured feature
-// contours. Start to grant camera + download the model (needs internet).
+// AI face mesh: MediaPipe FaceLandmarker draws the 468-point wireframe mask and
+// coloured feature contours over its image input. Feed it a CAMERA or VIDEO node.
+// Enable to download the model (needs internet); passes the source through until then.
 export default {
-  name: 'FACEMESH', category: 'source', order: 32, desc: 'AI 468-point face mesh (MediaPipe · needs internet + webcam)',
+  name: 'FACEMESH', category: 'fx', order: 36, desc: 'AI 468-point face mesh over its input (feed CAMERA / VIDEO · needs internet)',
+  texIns: [{ id: 'in', label: 'IN' }],
   params: [
-    { id: 'run', label: '▶ Start / Stop', type: 'action' },
-    toggle('video', 'SHOW VIDEO', false),
-    toggle('mirror', 'MIRROR', true),
+    { id: 'run', label: '▶ Enable / Disable', type: 'action' },
+    toggle('video', 'SHOW SOURCE', false),
     color('col', 'CONTOUR', '#ff2a6d'),
     slider('thick', 'THICKNESS', 0.5, 6, 1.5),
   ],
-  init() { return { on: false, ready: false, cv: makeCanvasTex(1280, 720) }; },
+  init() { return { on: false, ready: false, cv: makeCanvasTex(640, 360) }; },
   async onAction(node) {
     const st = node.state;
     if (st.on) { stopCV(st); return; }
     st.on = true;
     try {
-      st.video = await acquireCamera(); st.camAcquired = true;
       const vision = await loadVision();
       st.FaceLandmarker = vision.FaceLandmarker;
       st.model = await vision.FaceLandmarker.createFromOptions(await getFileset(), {
@@ -29,15 +28,16 @@ export default {
       st.ready = true;
     } catch (e) { alert('FACEMESH failed: ' + e.message); stopCV(st); }
   },
-  render(node, engine) {
+  render(node, engine, ins) {
     const st = node.state;
-    if (!st.ready || !st.video || st.video.readyState < 2) return engine.blackTex;
+    const src = ins && ins[0];
+    if (!st.ready || !src) return src || engine.blackTex;
+    const frame = texToCanvas(engine, src, st);
+    let res = null; try { res = st.model.detectForVideo(frame, nextTs(st)); } catch { /* skip frame */ }
     const { canvas, ctx } = st.cv;
-    let res = null; try { res = st.model.detectForVideo(st.video, nextTs(st)); } catch { /* skip frame */ }
-    ctx.save();
+    if (canvas.width !== frame.width || canvas.height !== frame.height) { canvas.width = frame.width; canvas.height = frame.height; }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (node.params.mirror) { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
-    if (node.params.video) ctx.drawImage(st.video, 0, 0, canvas.width, canvas.height);
+    if (node.params.video) ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
     if (res && res.faceLandmarks) {
       const F = st.FaceLandmarker, col = node.params.col, lw = +node.params.thick;
       for (const lm of res.faceLandmarks) {
@@ -48,8 +48,7 @@ export default {
         st.draw.drawConnectors(lm, F.FACE_LANDMARKS_LIPS, { color: col, lineWidth: lw });
       }
     }
-    ctx.restore();
     return blit(node, engine, st);
   },
-  dispose(node) { stopCV(node.state); },
+  dispose(node) { stopCV(node.state); disposeCV(node.state); },
 };

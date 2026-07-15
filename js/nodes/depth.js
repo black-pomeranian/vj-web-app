@@ -1,11 +1,11 @@
 import { toggle, slider } from '../node-kit.js';
-import { acquireCamera, makeCanvasTex, blit, stopCV } from './_cv.js';
+import { makeCanvasTex, blit, stopCV, disposeCV, texToCanvas } from './_cv.js';
 
 // AI depth estimation (EXPERIMENTAL / HEAVY): runs Depth-Anything-V2-small via
-// Transformers.js to turn the webcam into a live depth map — near = bright, far =
-// dark. Perfect to feed DISPLACE or as a moody depth fog. The first Start
-// downloads a large model and inference is slow, so it runs a few times a second
-// on a background timer, not every frame. Needs internet + webcam.
+// Transformers.js to turn its image input into a live depth map — near = bright,
+// far = dark. Feed a CAMERA or VIDEO node, then send the result into DISPLACE or
+// use it as depth fog. The first Enable downloads a large model and inference is
+// slow, so it runs a few times a second on a timer, not every frame. Needs internet.
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
 
 let _pipe = null, _loading = null;
@@ -21,47 +21,40 @@ async function getPipe() {
 }
 
 export default {
-  name: 'DEPTH', category: 'source', order: 35, desc: 'AI depth map — EXPERIMENTAL, large model download (Transformers.js · needs internet + webcam)',
+  name: 'DEPTH', category: 'fx', order: 39, desc: 'AI depth map from its input — EXPERIMENTAL, large download (feed CAMERA / VIDEO · needs internet)',
+  texIns: [{ id: 'in', label: 'IN' }],
   params: [
-    { id: 'run', label: '▶ Start / Stop', type: 'action' },
-    toggle('mirror', 'MIRROR', true),
+    { id: 'run', label: '▶ Enable / Disable', type: 'action' },
     toggle('invert', 'INVERT', false),
     slider('rate', 'FPS', 1, 8, 3),
   ],
-  init() { return { on: false, ready: false, busy: false, last: 0, cv: makeCanvasTex(640, 360), grab: document.createElement('canvas') }; },
+  init() { return { on: false, ready: false, busy: false, last: 0, cv: makeCanvasTex(640, 360) }; },
   async onAction(node) {
     const st = node.state;
     if (st.on) { stopCV(st); return; }
     st.on = true;
-    try {
-      st.video = await acquireCamera(); st.camAcquired = true;
-      st.pipe = await getPipe();
-      st.ready = true;
-    } catch (e) { alert('DEPTH failed (needs internet + WebGPU/WASM): ' + e.message); stopCV(st); }
+    try { st.pipe = await getPipe(); st.ready = true; }
+    catch (e) { alert('DEPTH failed (needs internet + WebGPU/WASM): ' + e.message); stopCV(st); }
   },
-  render(node, engine) {
+  render(node, engine, ins) {
     const st = node.state;
-    if (!st.ready || !st.video || st.video.readyState < 2) return engine.blackTex;
+    const src = ins && ins[0];
+    if (!st.ready || !src) return src || engine.blackTex;
     const now = performance.now();
     const interval = 1000 / Math.max(1, +node.params.rate);
     if (!st.busy && now - st.last > interval) {
       st.busy = true; st.last = now;
-      infer(st, node.params).finally(() => { st.busy = false; });
+      const frame = texToCanvas(engine, src, st);
+      infer(st, node.params, frame).finally(() => { st.busy = false; });
     }
     return blit(node, engine, st);
   },
-  dispose(node) { stopCV(node.state); },
+  dispose(node) { stopCV(node.state); disposeCV(node.state); },
 };
 
-async function infer(st, params) {
-  const vw = st.video.videoWidth || 640, vh = st.video.videoHeight || 360;
-  const g = st.grab; g.width = 384; g.height = Math.round(384 * vh / vw);
-  const gx = g.getContext('2d');
-  gx.save();
-  if (params.mirror) { gx.translate(g.width, 0); gx.scale(-1, 1); }
-  gx.drawImage(st.video, 0, 0, g.width, g.height);
-  gx.restore();
-  const out = await st.pipe(g.toDataURL('image/jpeg', 0.8));
+async function infer(st, params, frame) {
+  const url = frame.toDataURL('image/jpeg', 0.8); // snapshot the frame now (sync)
+  const out = await st.pipe(url);
   const dc = out.depth.toCanvas();
   const { canvas, ctx } = st.cv;
   if (canvas.width !== dc.width || canvas.height !== dc.height) { canvas.width = dc.width; canvas.height = dc.height; }

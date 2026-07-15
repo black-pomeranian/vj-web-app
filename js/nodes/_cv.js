@@ -73,10 +73,40 @@ export function blit(node, engine, st) {
   return engine.renderVideoFit(node, { videoWidth: st.cv.canvas.width, videoHeight: st.cv.canvas.height }, st.cv.tex);
 }
 
+// Read a node's input GL texture back into an upright 2D canvas so MediaPipe /
+// Transformers can consume it like a video frame. Reuses one RT + canvas kept on
+// the node state. previewMat is y-flipped, so the pixels come out top-row-first
+// (normal image orientation) and the returned canvas matches what's on screen.
+export function texToCanvas(engine, tex, st) {
+  const w = 640, h = Math.max(1, Math.round(640 * engine.height / engine.width));
+  if (!st.rbRT || st.rbRT.width !== w || st.rbRT.height !== h) {
+    st.rbRT?.dispose();
+    st.rbRT = new THREE.WebGLRenderTarget(w, h, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    st.rbBuf = new Uint8Array(w * h * 4);
+    st.rbCanvas = st.rbCanvas || document.createElement('canvas');
+    st.rbCanvas.width = w; st.rbCanvas.height = h;
+    st.rbCtx = st.rbCanvas.getContext('2d', { willReadFrequently: true });
+    st.rbImg = st.rbCtx.createImageData(w, h);
+  }
+  engine.previewMat.uniforms.tSrc.value = tex;
+  engine.renderQuad(engine.previewMat, st.rbRT);
+  engine.renderer.readRenderTargetPixels(st.rbRT, 0, 0, w, h, st.rbBuf);
+  st.rbImg.data.set(st.rbBuf);
+  st.rbCtx.putImageData(st.rbImg, 0, 0);
+  return st.rbCanvas;
+}
+
 // Tear down a vision node: close the model and drop the camera reference.
 export function stopCV(st) {
   if (!st) return;
   if (st.model) { try { st.model.close(); } catch { /* already gone */ } st.model = null; }
   if (st.camAcquired) { releaseCamera(); st.camAcquired = false; }
   st.on = false; st.ready = false; st.video = null;
+}
+
+// Free the readback RT (call from a node's dispose alongside stopCV).
+export function disposeCV(st) {
+  if (!st) return;
+  st.rbRT?.dispose();
+  st.rbRT = null;
 }

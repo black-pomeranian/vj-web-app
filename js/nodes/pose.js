@@ -1,25 +1,24 @@
 import { toggle, color, slider } from '../node-kit.js';
-import { loadVision, getFileset, acquireCamera, makeCanvasTex, nextTs, blit, stopCV, MODELS } from './_cv.js';
+import { loadVision, getFileset, makeCanvasTex, nextTs, blit, stopCV, disposeCV, texToCanvas, MODELS } from './_cv.js';
 
-// AI body tracking: MediaPipe PoseLandmarker draws a glowing skeleton for up to
-// a few people straight from the webcam. Great over a dark stage. Press Start to
-// grant the camera + download the model (needs internet).
+// AI body tracking: MediaPipe PoseLandmarker draws a glowing skeleton over its
+// image input. Feed it a CAMERA or VIDEO node. Enable to download the model
+// (needs internet); shows the source untouched until then.
 export default {
-  name: 'POSE', category: 'source', order: 30, desc: 'AI skeleton tracking (MediaPipe · needs internet + webcam)',
+  name: 'POSE', category: 'fx', order: 34, desc: 'AI skeleton over its input (feed CAMERA / VIDEO · needs internet)',
+  texIns: [{ id: 'in', label: 'IN' }],
   params: [
-    { id: 'run', label: '▶ Start / Stop', type: 'action' },
-    toggle('video', 'SHOW VIDEO', false),
-    toggle('mirror', 'MIRROR', true),
+    { id: 'run', label: '▶ Enable / Disable', type: 'action' },
+    toggle('video', 'SHOW SOURCE', false),
     color('col', 'COLOR', '#00ffcc'),
     slider('thick', 'THICKNESS', 1, 12, 4),
   ],
-  init() { return { on: false, ready: false, cv: makeCanvasTex(1280, 720) }; },
+  init() { return { on: false, ready: false, cv: makeCanvasTex(640, 360) }; },
   async onAction(node) {
     const st = node.state;
     if (st.on) { stopCV(st); return; }
     st.on = true;
     try {
-      st.video = await acquireCamera(); st.camAcquired = true;
       const vision = await loadVision();
       st.model = await vision.PoseLandmarker.createFromOptions(await getFileset(), {
         baseOptions: { modelAssetPath: MODELS.pose }, runningMode: 'VIDEO', numPoses: 3,
@@ -29,15 +28,16 @@ export default {
       st.ready = true;
     } catch (e) { alert('POSE failed: ' + e.message); stopCV(st); }
   },
-  render(node, engine) {
+  render(node, engine, ins) {
     const st = node.state;
-    if (!st.ready || !st.video || st.video.readyState < 2) return engine.blackTex;
+    const src = ins && ins[0];
+    if (!st.ready || !src) return src || engine.blackTex; // pass the source through until enabled
+    const frame = texToCanvas(engine, src, st);
+    let res = null; try { res = st.model.detectForVideo(frame, nextTs(st)); } catch { /* skip frame */ }
     const { canvas, ctx } = st.cv;
-    let res = null; try { res = st.model.detectForVideo(st.video, nextTs(st)); } catch { /* skip frame */ }
-    ctx.save();
+    if (canvas.width !== frame.width || canvas.height !== frame.height) { canvas.width = frame.width; canvas.height = frame.height; }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (node.params.mirror) { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
-    if (node.params.video) ctx.drawImage(st.video, 0, 0, canvas.width, canvas.height);
+    if (node.params.video) ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
     if (res && res.landmarks) {
       const col = node.params.col, lw = +node.params.thick;
       for (const lm of res.landmarks) {
@@ -45,8 +45,7 @@ export default {
         st.draw.drawLandmarks(lm, { color: '#ffffff', radius: lw * 0.7 });
       }
     }
-    ctx.restore();
     return blit(node, engine, st);
   },
-  dispose(node) { stopCV(node.state); },
+  dispose(node) { stopCV(node.state); disposeCV(node.state); },
 };
