@@ -481,6 +481,35 @@ select.btn { padding: 6px 4px; }
   font: 12px "Segoe UI", sans-serif; padding: 6px 7px;
 }
 .ai-input .ai-btn { align-self: stretch; }
+.ai-input .ai-icon { align-self: stretch; padding: 7px 8px; font-size: 14px; line-height: 1; }
+
+/* pending-attachment tray above the composer */
+.ai-attach {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 8px 10px 0;
+}
+.ai-chip {
+  display: flex; align-items: center; gap: 5px;
+  max-width: 100%;
+  background: var(--surface-hi); border: 1px solid var(--border-soft);
+  border-radius: 3px; padding: 3px 4px 3px 5px;
+  font-size: 10px; color: var(--txt-dim);
+}
+.ai-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 2px; display: block; }
+.ai-chip-ico { font-size: 13px; }
+.ai-chip > span:not(.ai-chip-ico) { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-chip-x {
+  appearance: none; background: none; border: none; cursor: pointer;
+  color: var(--txt-faint); font-size: 14px; line-height: 1; padding: 0 2px;
+}
+.ai-chip-x:hover { color: var(--txt); }
+
+/* attachments shown inside a sent user message */
+.ai-msg-atts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.ai-msg-att { font-size: 10px; opacity: .85; }
+.ai-msg-att img { max-width: 140px; max-height: 100px; border-radius: 3px; display: block; }
+
+#aiPanel.ai-drag { outline: 2px dashed var(--amber); outline-offset: -4px; }
 
 /* ===== settings page (full-screen) ===== */
 #settingsPage {

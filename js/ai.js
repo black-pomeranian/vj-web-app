@@ -139,8 +139,12 @@ export function initAI({ editor, buildPalette, openSettings }) {
       <button id="aiToSettings" class="ai-mini" title="Open AI settings">⚙</button>
     </div>
     <div class="ai-msgs" id="aiMsgs"></div>
+    <div class="ai-attach" id="aiAttach" hidden></div>
     <div class="ai-input">
-      <textarea id="aiText" rows="2" placeholder="Describe a node (e.g. a watery warp that shakes with the bass)"></textarea>
+      <button id="aiAttachBtn" class="ai-btn ai-icon" title="Attach image or file">📎</button>
+      <input id="aiFile" type="file" multiple hidden
+             accept="image/*,application/pdf,text/*,.js,.json,.md,.glsl,.frag,.vert,.txt,.csv" />
+      <textarea id="aiText" rows="2" placeholder="Describe a node — attach a reference image or file (📎 / paste / drop)"></textarea>
       <button id="aiSend" class="ai-btn primary">Generate</button>
     </div>`;
   document.body.appendChild(panel);
@@ -155,6 +159,92 @@ export function initAI({ editor, buildPalette, openSettings }) {
   const msgsEl = $('#aiMsgs');
   const textEl = $('#aiText');
   const sendBtn = $('#aiSend');
+  const attachEl = $('#aiAttach');
+  const fileInput = $('#aiFile');
+  const attachBtn = $('#aiAttachBtn');
+
+  // Pending attachments for the next message. Each: { id, name, kind, part, url }
+  // where `part` is the normalized shape the server understands and `url` (data:)
+  // is kept only for image thumbnails.
+  let attachments = [];
+  const MAX_BYTES = 8 * 1024 * 1024; // per-file guard (base64 inflates payloads)
+
+  // Turn a File into a normalized content part. Images and PDFs are sent as
+  // base64 blobs the model reads natively; anything else is inlined as text.
+  function readFilePart(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onerror = () => reject(new Error('Could not read ' + file.name));
+      const mt = file.type || '';
+      const isImage = mt.startsWith('image/');
+      const isPdf = mt === 'application/pdf';
+      if (isImage || isPdf) {
+        r.onload = () => {
+          const url = String(r.result);
+          const data = url.split(',')[1] || '';
+          resolve({
+            kind: isImage ? 'image' : 'document', name: file.name, url: isImage ? url : '',
+            part: { type: isImage ? 'image' : 'document', mediaType: mt || 'application/octet-stream', data, name: file.name },
+          });
+        };
+        r.readAsDataURL(file);
+      } else {
+        r.onload = () => resolve({
+          kind: 'text', name: file.name, url: '',
+          part: { type: 'text', text: `--- attached file: ${file.name} ---\n${r.result}` },
+        });
+        r.readAsText(file);
+      }
+    });
+  }
+
+  function renderAttachments() {
+    attachEl.hidden = attachments.length === 0;
+    attachEl.innerHTML = '';
+    attachments.forEach((a) => {
+      const chip = document.createElement('div');
+      chip.className = 'ai-chip';
+      chip.innerHTML = a.url
+        ? `<img src="${a.url}" alt=""><span>${a.name}</span>`
+        : `<span class="ai-chip-ico">${a.kind === 'document' ? '📄' : '📃'}</span><span>${a.name}</span>`;
+      const x = document.createElement('button');
+      x.className = 'ai-chip-x'; x.textContent = '×'; x.title = 'Remove';
+      x.addEventListener('click', () => { attachments = attachments.filter((v) => v !== a); renderAttachments(); });
+      chip.appendChild(x);
+      attachEl.appendChild(chip);
+    });
+  }
+
+  async function addFiles(files) {
+    for (const file of files) {
+      if (!file) continue;
+      if (file.size > MAX_BYTES) { addMsg('system', `⚠ ${file.name} is too large (max 8 MB).`); continue; }
+      try {
+        const a = await readFilePart(file);
+        a.id = Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        attachments.push(a);
+      } catch (err) { addMsg('system', '⚠ ' + err.message); }
+    }
+    renderAttachments();
+  }
+
+  attachBtn.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { addFiles([...fileInput.files]); fileInput.value = ''; });
+
+  // Paste images straight from the clipboard into the composer.
+  textEl.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.items || [])]
+      .filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+
+  // Drag-and-drop files anywhere onto the panel.
+  panel.addEventListener('dragover', (e) => { e.preventDefault(); panel.classList.add('ai-drag'); });
+  panel.addEventListener('dragleave', (e) => { if (e.target === panel) panel.classList.remove('ai-drag'); });
+  panel.addEventListener('drop', (e) => {
+    e.preventDefault(); panel.classList.remove('ai-drag');
+    if (e.dataTransfer?.files?.length) addFiles([...e.dataTransfer.files]);
+  });
 
   function refreshBar() {
     const p = currentProvider();
@@ -173,10 +263,21 @@ export function initAI({ editor, buildPalette, openSettings }) {
     });
   }
 
-  function addMsg(role, text) {
+  function addMsg(role, text, atts) {
     const el = document.createElement('div');
     el.className = 'ai-msg ' + role;
-    el.textContent = text;
+    if (atts && atts.length) {
+      const tray = document.createElement('div');
+      tray.className = 'ai-msg-atts';
+      atts.forEach((a) => {
+        const t = document.createElement('span');
+        t.className = 'ai-msg-att';
+        t.innerHTML = a.url ? `<img src="${a.url}" alt="">` : `${a.kind === 'document' ? '📄' : '📃'} ${a.name}`;
+        tray.appendChild(t);
+      });
+      el.appendChild(tray);
+    }
+    if (text) { const t = document.createElement('div'); t.textContent = text; el.appendChild(t); }
     msgsEl.appendChild(el);
     msgsEl.scrollTop = msgsEl.scrollHeight;
     return el;
@@ -208,7 +309,8 @@ export function initAI({ editor, buildPalette, openSettings }) {
 
   async function send() {
     const prompt = textEl.value.trim();
-    if (!prompt || sendBtn.disabled) return;
+    const atts = attachments;
+    if ((!prompt && !atts.length) || sendBtn.disabled) return;
     const provider = currentProvider();
     const apiKey = lsGet(LS.key(provider));
     if (!apiKey) {
@@ -217,9 +319,17 @@ export function initAI({ editor, buildPalette, openSettings }) {
       return;
     }
 
+    // Build the message: attachment parts first, then the typed prompt. Plain
+    // text (no attachments) stays a string so simple turns look unchanged.
+    const content = atts.length
+      ? [...atts.map((a) => a.part), ...(prompt ? [{ type: 'text', text: prompt }] : [])]
+      : prompt;
+
     textEl.value = '';
-    addMsg('user', prompt);
-    history.push({ role: 'user', content: prompt });
+    attachments = [];
+    renderAttachments();
+    addMsg('user', prompt, atts);
+    history.push({ role: 'user', content });
     sendBtn.disabled = true;
     const pending = addMsg('system', 'Generating…');
 

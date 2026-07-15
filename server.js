@@ -24,13 +24,43 @@ function readBody(req) {
 // Per-provider request shaping. The browser never talks to the providers
 // directly (CORS + key exposure) — it POSTs {provider, apiKey, model, system,
 // messages} here and the server forwards over https and normalizes the reply.
+// Messages arrive with `content` as a plain string OR an array of normalized
+// attachment parts the browser built: { type:'text', text }, { type:'image',
+// mediaType, data } and { type:'document', mediaType, data, name } (data is
+// base64). Each provider wants a different shape, so we normalize then map.
+function partsOf(content) {
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return Array.isArray(content) ? content : [];
+}
+
+function toAnthropic(parts) {
+  return parts.map((p) => {
+    if (p.type === 'image') return { type: 'image', source: { type: 'base64', media_type: p.mediaType, data: p.data } };
+    if (p.type === 'document') return { type: 'document', source: { type: 'base64', media_type: p.mediaType, data: p.data } };
+    return { type: 'text', text: p.text || '' };
+  });
+}
+function toOpenAI(parts) {
+  return parts.map((p) => {
+    if (p.type === 'image') return { type: 'image_url', image_url: { url: `data:${p.mediaType};base64,${p.data}` } };
+    if (p.type === 'document') return { type: 'file', file: { filename: p.name || 'file', file_data: `data:${p.mediaType};base64,${p.data}` } };
+    return { type: 'text', text: p.text || '' };
+  });
+}
+function toGemini(parts) {
+  return parts.map((p) => {
+    if (p.type === 'image' || p.type === 'document') return { inline_data: { mime_type: p.mediaType, data: p.data } };
+    return { text: p.text || '' };
+  });
+}
+
 function providerRequest({ provider, apiKey, model, system, messages }) {
   const msgs = Array.isArray(messages) ? messages : [];
   if (provider === 'anthropic') {
     return {
       host: 'api.anthropic.com', path: '/v1/messages',
       headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: { model, max_tokens: 8192, system, messages: msgs },
+      body: { model, max_tokens: 8192, system, messages: msgs.map((m) => ({ role: m.role, content: toAnthropic(partsOf(m.content)) })) },
       pick: (j) => (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''),
     };
   }
@@ -38,7 +68,7 @@ function providerRequest({ provider, apiKey, model, system, messages }) {
     return {
       host: 'api.openai.com', path: '/v1/chat/completions',
       headers: { authorization: 'Bearer ' + apiKey },
-      body: { model, messages: [{ role: 'system', content: system }, ...msgs] },
+      body: { model, messages: [{ role: 'system', content: system }, ...msgs.map((m) => ({ role: m.role, content: toOpenAI(partsOf(m.content)) }))] },
       pick: (j) => (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '',
     };
   }
@@ -49,7 +79,7 @@ function providerRequest({ provider, apiKey, model, system, messages }) {
       headers: {},
       body: {
         system_instruction: { parts: [{ text: system || '' }] },
-        contents: msgs.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+        contents: msgs.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: toGemini(partsOf(m.content)) })),
       },
       pick: (j) => ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
         .map((p) => p.text || '').join(''),
